@@ -41,7 +41,14 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         isInteger(definition.seed, { (unitless) : [1, 7, 9999] } as IntegerBoundSpec);
         annotation { "Name" : "Gentle relaxation passes" }
         isInteger(definition.relax, { (unitless) : [0, 1, 3] } as IntegerBoundSpec);
-        annotation { "Name" : "Wrap pockets around holes", "Default" : true }
+        annotation { "Name" : "Struts into holes", "Default" : true }
+        definition.anchorHoles is boolean;
+        if (definition.anchorHoles)
+        {
+            annotation { "Name" : "Struts per hole" }
+            isInteger(definition.strutsPerHole, { (unitless) : [3, 3, 6] } as IntegerBoundSpec);
+        }
+        annotation { "Name" : "Wrap pockets around other holes", "Default" : true }
         definition.splitAtHoles is boolean;
         annotation { "Name" : "Symmetry", "Default" : PlateSymmetry.AUTO }
         definition.symmetry is PlateSymmetry;
@@ -146,55 +153,64 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
             throw regenError("The exact face inset failed. A narrow neck or crowded holes may be smaller than twice the margin. Split the face into pocketing regions or reduce the margin deliberately.", ["margin", "face"]);
 
         const mult = (sx ? 2 : 1) * (sy ? 2 : 1);
-        var seeds = makeSeeds(lo, hi, definition.cellSize / meter, definition.seed, sx, sy);
+        // Seeds are kept as mirror orbits. kind: "both" = mirrored by every active
+        // mirror; "x" = on the x-mirror axis (vertical middle line), only mirrored by
+        // the other one; "y" = on the y-mirror axis; "none" = on both axes.
+        const spacing = definition.cellSize / meter;
+        const loops = (definition.anchorHoles || definition.splitAtHoles) ?
+                holeLoops(context, definition.face, cs, lo, hi) : [];
+        // Screw holes become Voronoi corners: struts run straight into their rings.
+        const anchored = definition.anchorHoles ?
+                anchorHoles(loops, lo, hi, spacing, definition.margin / meter, definition.strutsPerHole, definition.seed, sx, sy) :
+                { "orbits" : [], "holes" : [] };
+        var orbits = anchored.orbits;
         // Mirrored seed pairs put a cell edge exactly on each mirror axis: one long
         // straight rib. Seeds ON the axis (cells that straddle it) break that line up.
-        // Order: ordinary orbits (mult each), then x-axis orbits, then y-axis orbits.
-        const nRegular = size(seeds);
-        const axisX = sx ? axisSeeds(lo, hi, definition.cellSize / meter, definition.seed, true, sy, seeds) : [];
-        seeds = concatenateArrays([seeds, axisX]);
-        const axisY = sy ? axisSeeds(lo, hi, definition.cellSize / meter, definition.seed + 1, false, sx, seeds) : [];
-        seeds = concatenateArrays([seeds, axisY]);
-        const nAxisX = size(axisX);
-        const xStep = sy ? 2 : 1; // orbit size of a seed on the x-mirror axis
-        const yStep = sx ? 2 : 1;
-        var baseIndices = [];
-        for (var i = 0; i < nRegular; i += mult)
-            baseIndices = append(baseIndices, i);
-        var onAxis = {};
-        for (var i = nRegular; i < nRegular + nAxisX; i += xStep)
-        {
-            baseIndices = append(baseIndices, i);
-            onAxis[i] = true;
-        }
-        for (var i = nRegular + nAxisX; i < size(seeds); i += yStep)
-        {
-            baseIndices = append(baseIndices, i);
-            onAxis[i] = true;
-        }
+        if (sx)
+            orbits = concatenateArrays([orbits, axisSeeds(lo, hi, spacing, definition.seed, true, sy, orbitPoints(orbits), anchored.holes)]);
+        if (sy)
+            orbits = concatenateArrays([orbits, axisSeeds(lo, hi, spacing, definition.seed + 1, false, sx, orbitPoints(orbits), anchored.holes)]);
+        orbits = concatenateArrays([orbits, fillSeeds(lo, hi, spacing, definition.seed, sx, sy, orbitPoints(orbits), anchored.holes)]);
         const mid = (lo + hi) / 2;
         for (var pass = 0; pass < definition.relax; pass += 1)
         {
+            const all = orbitPoints(orbits);
+            var first = 0;
             var moved = [];
-            for (var i in baseIndices)
+            for (var o in orbits)
             {
-                const polygon = cellPolygon(seeds, i, lo, hi);
-                var p = (seeds[i] + centroid(polygon)) / 2;
-                if (i < nRegular)
-                    moved = concatenateArrays([moved, seedOrbit(p, lo, hi, sx, sy)]);
-                else if (i < nRegular + nAxisX)
+                var next = o;
+                if (o.fixed != true)
                 {
-                    // Slides along the axis only; never onto the other mirror axis.
-                    p = vector(mid[0], abs(p[1] - mid[1]) < 1e-4 ? seeds[i][1] : p[1]);
-                    moved = concatenateArrays([moved, seedOrbit(p, lo, hi, false, sy)]);
+                    const polygon = cellPolygon(all, first, lo, hi);
+                    if (size(polygon) >= 3)
+                    {
+                        var p = canonical((o.points[0] + centroid(polygon)) / 2, lo, hi, sx, sy);
+                        if (o.kind == "x")
+                            p = vector(mid[0], p[1]);
+                        if (o.kind == "y")
+                            p = vector(p[0], mid[1]);
+                        // Never move a seed in among a hole's struts, or off its axis onto the other.
+                        const crossed = (o.kind == "x" && sy && abs(p[1] - mid[1]) < 1e-4) ||
+                                (o.kind == "y" && sx && abs(p[0] - mid[0]) < 1e-4);
+                        if (!crossed && !nearAnchoredHole(p, anchored.holes))
+                            next = { "points" : orbitOf(p, o.kind, lo, hi, sx, sy), "kind" : o.kind };
+                    }
                 }
-                else
-                {
-                    p = vector(abs(p[0] - mid[0]) < 1e-4 ? seeds[i][0] : p[0], mid[1]);
-                    moved = concatenateArrays([moved, seedOrbit(p, lo, hi, sx, false)]);
-                }
+                moved = append(moved, next);
+                first += size(o.points);
             }
-            seeds = moved;
+            orbits = moved;
+        }
+        const seeds = orbitPoints(orbits);
+        var baseIndices = [];
+        var kindAt = {};
+        var start = 0;
+        for (var o in orbits)
+        {
+            baseIndices = append(baseIndices, start);
+            kindAt[start] = o.kind;
+            start += size(o.points);
         }
         // Independent sketches prevent unrelated pocket wires from resolving
         // into a single region. Keep exact region identities for extrusion.
@@ -207,12 +223,18 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         // pocket, and that pocket is then rejected (a big solid patch). Instead, cut
         // the cell into wedges from the hole to the cell's corners: the ring stays,
         // with ribs running out from it, like the plate lab layouts.
-        const holes = definition.splitAtHoles ? holeCenters(context, definition.face, cs, lo, hi) : [];
+        // Holes that couldn't get struts (too close to another hole): if one lands inside
+        // a cell, cut that cell into wedges around it instead of leaving it solid.
+        var holes = [];
+        if (definition.splitAtHoles)
+            for (var l in loops)
+                if (!nearAnchoredHole(l.center, anchored.holes))
+                    holes = append(holes, l.center);
         for (var i in baseIndices)
         {
             var parts = [cellPolygon(seeds, i, lo, hi)];
             // Wedges in a straddling cell wouldn't be mirror images of each other.
-            for (var h in (onAxis[i] == true ? [] : holes))
+            for (var h in (kindAt[i] != "both" ? [] : holes))
             {
                 var next = [];
                 for (var part in parts)
@@ -802,33 +824,6 @@ function drawRounded(sk, prefix is string, p is array, radius is number)
     }
 }
 
-// Centers of the face's inner loops (holes and slots), in the pattern plane, sorted
-// so the layout doesn't depend on edge order. The exterior loop is the one whose
-// box is the whole face's box. Exact clearance still comes from the CAD mask.
-function holeCenters(context is Context, face is Query, cs is CoordSystem, lo is Vector, hi is Vector) returns array
-{
-    const all = qAdjacent(face, AdjacencyType.EDGE, EntityType.EDGE);
-    var remaining = all;
-    var centers = [];
-    while (size(evaluateQuery(context, remaining)) > 0)
-    {
-        var loop = evaluateQuery(context, remaining)[0];
-        var count = 0;
-        while (size(evaluateQuery(context, loop)) > count)
-        {
-            count = size(evaluateQuery(context, loop));
-            loop = qUnion([loop, qIntersection([all, qAdjacent(loop, AdjacencyType.VERTEX, EntityType.EDGE)])]);
-        }
-        const bb = evBox3d(context, { "topology" : loop, "cSys" : cs, "tight" : true });
-        const a = vector(bb.minCorner[0], bb.minCorner[1]) / meter;
-        const b = vector(bb.maxCorner[0], bb.maxCorner[1]) / meter;
-        if (norm(a-lo) + norm(b-hi) > 1e-7)
-            centers = append(centers, (a+b)/2);
-        remaining = qSubtraction(remaining, loop);
-    }
-    return sortPoints(centers);
-}
-
 function sortPoints(points is array) returns array
 {
     var out = [];
@@ -922,17 +917,163 @@ function ccwAngle(from is number, to is number) returns number
     return d;
 }
 
-// Seeds ON a mirror axis (onXAxis: the vertical line x = middle, else the horizontal
-// line y = middle), one per cell length, each in its own stretch of the axis and as
-// far as possible from the seeds already placed. Returned as orbits under the other
-// mirror (otherMirror), so a straddling cell is mirrored there like any other.
-function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number, onXAxis is boolean, otherMirror is boolean, existing is array) returns array
+// The face's inner loops (holes and slots) in the pattern plane: center and half the
+// larger box side, sorted so the layout doesn't depend on edge order. The exterior
+// loop is the one whose box is the whole face's box. Clearance still comes from the CAD mask.
+function holeLoops(context is Context, face is Query, cs is CoordSystem, lo is Vector, hi is Vector) returns array
+{
+    const all = qAdjacent(face, AdjacencyType.EDGE, EntityType.EDGE);
+    var remaining = all;
+    var centers = [];
+    var radii = {};
+    while (size(evaluateQuery(context, remaining)) > 0)
+    {
+        var loop = evaluateQuery(context, remaining)[0];
+        var count = 0;
+        while (size(evaluateQuery(context, loop)) > count)
+        {
+            count = size(evaluateQuery(context, loop));
+            loop = qUnion([loop, qIntersection([all, qAdjacent(loop, AdjacencyType.VERTEX, EntityType.EDGE)])]);
+        }
+        const bb = evBox3d(context, { "topology" : loop, "cSys" : cs, "tight" : true });
+        const a = vector(bb.minCorner[0], bb.minCorner[1]) / meter;
+        const b = vector(bb.maxCorner[0], bb.maxCorner[1]) / meter;
+        if (norm(a-lo) + norm(b-hi) > 1e-7)
+        {
+            const c = (a+b)/2;
+            centers = append(centers, c);
+            radii[size(centers) - 1] = max(b[0]-a[0], b[1]-a[1]) / 2;
+        }
+        remaining = qSubtraction(remaining, loop);
+    }
+    var out = [];
+    for (var c in sortPoints(centers))
+        for (var i = 0; i < size(centers); i += 1)
+            if (norm(centers[i] - c) < 1e-12)
+            {
+                out = append(out, { "center" : c, "radius" : radii[i] });
+                break;
+            }
+    return out;
+}
+
+// Struts into screw holes: k seeds evenly round each hole at the same distance R,
+// every other seed kept farther away, so the hole is a corner shared by k cells and
+// the ribs between them run straight into its ring. A hole whose struts would crowd
+// another hole's is skipped (the wedge fallback handles it). Returns fixed orbits and
+// the anchored holes (every mirror image) with their keep-out radius.
+function anchorHoles(loops is array, lo is Vector, hi is Vector, spacing is number, margin is number, k is number,
+        seed is number, sx is boolean, sy is boolean) returns map
+{
+    const mid = (lo + hi) / 2;
+    var state = (seed * 104729 + 11) % (2^31 - 1);
+    var holesAll = [];
+    var pointsAll = [];
+    var canon = [];
+    var orbits = [];
+    for (var l in loops)
+    {
+        const h = l.center;
+        if ((sx && h[0] < mid[0] - 1e-7) || (sy && h[1] < mid[1] - 1e-7))
+            continue; // mirror images come from the canonical hole
+        const onX = sx && abs(h[0] - mid[0]) < 1e-7;
+        const onY = sy && abs(h[1] - mid[1]) < 1e-7;
+        const R = max(0.58 * spacing, 1.6 * (l.radius + margin));
+        var n = k;
+        if (onX && onY && n % 2 == 1)
+            n += 1;
+        const himg = uniquePoints(seedOrbit(h, lo, hi, sx, sy));
+        // On a mirror axis the struts must be symmetric there: one fixed rotation.
+        const trials = (onX || onY) ? 1 : 8;
+        var best = [];
+        var bestGap = -1;
+        for (var trial = 0; trial < trials; trial += 1)
+        {
+            var theta0 = onX ? PI / 2 : 0;
+            if (!onX && !onY)
+            {
+                state = (state * 48271) % (2^31 - 1);
+                theta0 = 2 * PI * state / (2^31 - 1);
+            }
+            var pts = [];
+            for (var j = 0; j < n; j += 1)
+            {
+                const t = theta0 + 2 * PI * j / n;
+                pts = append(pts, h + R * vector(cos(t * radian), sin(t * radian)));
+            }
+            var ptsAll = [];
+            for (var q in pts)
+                ptsAll = concatenateArrays([ptsAll, uniquePoints(seedOrbit(q, lo, hi, sx, sy))]);
+            var ok = true;
+            // Holes in the border band (struts would leave the face) stay in the border.
+            for (var q in pts)
+                if (q[0] < lo[0] || q[0] > hi[0] || q[1] < lo[1] || q[1] > hi[1])
+                    ok = false;
+            // Each strut seed must be nearer its own hole than any other anchored hole...
+            for (var q in ptsAll)
+            {
+                var near = 0;
+                for (var c in himg)
+                    if (norm(q - c) < 1.1 * R)
+                        near += 1;
+                for (var a in holesAll)
+                    if (norm(q - a.center) < a.keep)
+                        near += 2;
+                if (near != 1)
+                    ok = false;
+            }
+            // ...and no earlier strut seed may sit among this hole's struts.
+            for (var q in pointsAll)
+                for (var c in himg)
+                    if (norm(q - c) < 1.1 * R)
+                        ok = false;
+            if (!ok)
+                continue;
+            var gap = spacing;
+            for (var q in ptsAll)
+                for (var e in pointsAll)
+                    gap = min(gap, norm(q - e));
+            if (gap > bestGap)
+            {
+                bestGap = gap;
+                best = pts;
+            }
+        }
+        // Strut seeds of neighbouring holes nearly touching would make a sliver cell.
+        if (size(best) == 0 || bestGap < 0.45 * spacing)
+            continue;
+        for (var c in himg)
+            holesAll = append(holesAll, { "center" : c, "keep" : 1.1 * R });
+        for (var q in best)
+        {
+            pointsAll = concatenateArrays([pointsAll, uniquePoints(seedOrbit(q, lo, hi, sx, sy))]);
+            const cq = canonical(q, lo, hi, sx, sy);
+            var dup = false;
+            for (var e in canon)
+                if (norm(e - cq) < 1e-9)
+                    dup = true;
+            if (dup)
+                continue;
+            canon = append(canon, cq);
+            const kind = kindOf(cq, lo, hi, sx, sy);
+            orbits = append(orbits, { "points" : orbitOf(cq, kind, lo, hi, sx, sy), "kind" : kind, "fixed" : true });
+        }
+    }
+    return { "orbits" : orbits, "holes" : holesAll };
+}
+
+// Seeds ON a mirror axis (onXAxis: the vertical middle line, else the horizontal one),
+// one per cell length, each in its own stretch of the axis, as far as possible from the
+// seeds already placed and never among a hole's struts.
+function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number, onXAxis is boolean, otherMirror is boolean,
+        existing is array, holes is array) returns array
 {
     const mid = (lo + hi) / 2;
     const axis = onXAxis ? 1 : 0;   // the coordinate that varies along the axis
     const t0 = otherMirror ? mid[axis] : lo[axis];
     const t1 = hi[axis];
     const n = max(1, floor((t1 - t0) / spacing));
+    const kind = onXAxis ? "x" : "y";
     var state = (seed * 7919 + 97) % (2^31 - 1);
     var placed = existing;
     var out = [];
@@ -945,7 +1086,9 @@ function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number
             state = (state * 48271) % (2^31 - 1);
             const t = t0 + (t1 - t0) * (k + 0.2 + 0.6 * state / (2^31 - 1)) / n;
             const p = onXAxis ? vector(mid[0], t) : vector(t, mid[1]);
-            const candidates = onXAxis ? seedOrbit(p, lo, hi, false, otherMirror) : seedOrbit(p, lo, hi, otherMirror, false);
+            if (nearAnchoredHole(p, holes))
+                continue;
+            const candidates = orbitOf(p, kind, lo, hi, onXAxis ? false : otherMirror, onXAxis ? otherMirror : false);
             var score = dot(hi-lo,hi-lo);
             for (var c in candidates)
                 for (var q in placed)
@@ -956,8 +1099,124 @@ function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number
                 best = candidates;
             }
         }
-        out = concatenateArrays([out, best]);
+        if (size(best) == 0)
+            continue;
+        out = append(out, { "points" : best, "kind" : kind });
         placed = concatenateArrays([placed, best]);
     }
     return out;
+}
+
+// The rest of the seeds: best-candidate random points in the base region, as many as
+// make the whole face average one seed per spacing^2, never among a hole's struts.
+function fillSeeds(lo is Vector, hi is Vector, spacing is number, seed is number, sx is boolean, sy is boolean,
+        existing is array, holes is array) returns array
+{
+    const mult = (sx ? 2 : 1) * (sy ? 2 : 1);
+    const target = (hi[0]-lo[0])*(hi[1]-lo[1])/(spacing*spacing);
+    const count = max(0, ceil((target - size(existing)) / mult));
+    if (count * mult + size(existing) > 500)
+        throw regenError("More than 500 seeds. Increase cell spacing for this face.", ["cellSize"]);
+    var state = seed;
+    const xmin = sx ? (lo[0]+hi[0])/2 : lo[0];
+    const ymin = sy ? (lo[1]+hi[1])/2 : lo[1];
+    var placed = existing;
+    var out = [];
+    for (var i = 0; i < count; i += 1)
+    {
+        var best = [];
+        var bestScore = -1;
+        for (var trial = 0; trial < 12; trial += 1)
+        {
+            state = (state * 48271) % (2^31 - 1);
+            const x = xmin + (hi[0]-xmin) * state / (2^31 - 1);
+            state = (state * 48271) % (2^31 - 1);
+            const y = ymin + (hi[1]-ymin) * state / (2^31 - 1);
+            if (nearAnchoredHole(vector(x, y), holes))
+                continue;
+            const candidates = seedOrbit(vector(x,y),lo,hi,sx,sy);
+            var score = dot(hi-lo,hi-lo);
+            for (var k = 0; k < size(candidates); k += 1)
+            {
+                for (var q in placed)
+                    score = min(score, dot(candidates[k]-q,candidates[k]-q));
+                for (var j = 0; j < k; j += 1)
+                    score = min(score, dot(candidates[k]-candidates[j],candidates[k]-candidates[j]));
+            }
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = candidates;
+            }
+        }
+        if (size(best) == 0)
+            continue;
+        out = append(out, { "points" : best, "kind" : "both" });
+        placed = concatenateArrays([placed, best]);
+    }
+    return out;
+}
+
+function orbitPoints(orbits is array) returns array
+{
+    var out = [];
+    for (var o in orbits)
+        out = concatenateArrays([out, o.points]);
+    return out;
+}
+
+function orbitOf(p is Vector, kind is string, lo is Vector, hi is Vector, sx is boolean, sy is boolean) returns array
+{
+    if (kind == "x")
+        return seedOrbit(p, lo, hi, false, sy);
+    if (kind == "y")
+        return seedOrbit(p, lo, hi, sx, false);
+    if (kind == "none")
+        return [p];
+    return seedOrbit(p, lo, hi, sx, sy);
+}
+
+// The mirror image on the base side (x, y at or past the middle), snapped onto an axis
+// when it is within 0.1 um of it.
+function canonical(p is Vector, lo is Vector, hi is Vector, sx is boolean, sy is boolean) returns Vector
+{
+    const mid = (lo + hi) / 2;
+    var x = sx ? max(p[0], lo[0] + hi[0] - p[0]) : p[0];
+    var y = sy ? max(p[1], lo[1] + hi[1] - p[1]) : p[1];
+    if (sx && abs(x - mid[0]) < 1e-7)
+        x = mid[0];
+    if (sy && abs(y - mid[1]) < 1e-7)
+        y = mid[1];
+    return vector(x, y);
+}
+
+function kindOf(p is Vector, lo is Vector, hi is Vector, sx is boolean, sy is boolean) returns string
+{
+    const mid = (lo + hi) / 2;
+    const onX = sx && abs(p[0] - mid[0]) < 1e-9;
+    const onY = sy && abs(p[1] - mid[1]) < 1e-9;
+    return (onX && onY) ? "none" : onX ? "x" : onY ? "y" : "both";
+}
+
+function uniquePoints(points is array) returns array
+{
+    var out = [];
+    for (var p in points)
+    {
+        var dup = false;
+        for (var q in out)
+            if (norm(p - q) < 1e-9)
+                dup = true;
+        if (!dup)
+            out = append(out, p);
+    }
+    return out;
+}
+
+function nearAnchoredHole(p is Vector, holes is array) returns boolean
+{
+    for (var h in holes)
+        if (norm(p - h.center) < h.keep)
+            return true;
+    return false;
 }
