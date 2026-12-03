@@ -147,15 +147,52 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
 
         const mult = (sx ? 2 : 1) * (sy ? 2 : 1);
         var seeds = makeSeeds(lo, hi, definition.cellSize / meter, definition.seed, sx, sy);
+        // Mirrored seed pairs put a cell edge exactly on each mirror axis: one long
+        // straight rib. Seeds ON the axis (cells that straddle it) break that line up.
+        // Order: ordinary orbits (mult each), then x-axis orbits, then y-axis orbits.
+        const nRegular = size(seeds);
+        const axisX = sx ? axisSeeds(lo, hi, definition.cellSize / meter, definition.seed, true, sy, seeds) : [];
+        seeds = concatenateArrays([seeds, axisX]);
+        const axisY = sy ? axisSeeds(lo, hi, definition.cellSize / meter, definition.seed + 1, false, sx, seeds) : [];
+        seeds = concatenateArrays([seeds, axisY]);
+        const nAxisX = size(axisX);
+        const xStep = sy ? 2 : 1; // orbit size of a seed on the x-mirror axis
+        const yStep = sx ? 2 : 1;
+        var baseIndices = [];
+        for (var i = 0; i < nRegular; i += mult)
+            baseIndices = append(baseIndices, i);
+        var onAxis = {};
+        for (var i = nRegular; i < nRegular + nAxisX; i += xStep)
+        {
+            baseIndices = append(baseIndices, i);
+            onAxis[i] = true;
+        }
+        for (var i = nRegular + nAxisX; i < size(seeds); i += yStep)
+        {
+            baseIndices = append(baseIndices, i);
+            onAxis[i] = true;
+        }
+        const mid = (lo + hi) / 2;
         for (var pass = 0; pass < definition.relax; pass += 1)
         {
             var moved = [];
-            for (var i = 0; i < size(seeds); i += mult)
+            for (var i in baseIndices)
             {
                 const polygon = cellPolygon(seeds, i, lo, hi);
-                const p = (seeds[i] + centroid(polygon)) / 2;
-                for (var q in seedOrbit(p, lo, hi, sx, sy))
-                    moved = append(moved, q);
+                var p = (seeds[i] + centroid(polygon)) / 2;
+                if (i < nRegular)
+                    moved = concatenateArrays([moved, seedOrbit(p, lo, hi, sx, sy)]);
+                else if (i < nRegular + nAxisX)
+                {
+                    // Slides along the axis only; never onto the other mirror axis.
+                    p = vector(mid[0], abs(p[1] - mid[1]) < 1e-4 ? seeds[i][1] : p[1]);
+                    moved = concatenateArrays([moved, seedOrbit(p, lo, hi, false, sy)]);
+                }
+                else
+                {
+                    p = vector(abs(p[0] - mid[0]) < 1e-4 ? seeds[i][0] : p[0], mid[1]);
+                    moved = concatenateArrays([moved, seedOrbit(p, lo, hi, sx, false)]);
+                }
             }
             seeds = moved;
         }
@@ -171,10 +208,11 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         // the cell into wedges from the hole to the cell's corners: the ring stays,
         // with ribs running out from it, like the plate lab layouts.
         const holes = definition.splitAtHoles ? holeCenters(context, definition.face, cs, lo, hi) : [];
-        for (var i = 0; i < size(seeds); i += mult)
+        for (var i in baseIndices)
         {
             var parts = [cellPolygon(seeds, i, lo, hi)];
-            for (var h in holes)
+            // Wedges in a straddling cell wouldn't be mirror images of each other.
+            for (var h in (onAxis[i] == true ? [] : holes))
             {
                 var next = [];
                 for (var part in parts)
@@ -228,17 +266,34 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         const clipped = qBodyType(qSubtraction(qEverything(EntityType.BODY), inputBodies), BodyType.SOLID);
         const bodies = largestFirst(context, evaluateQuery(context, clipped));
         var accepted = [];
+        // Mirror groups: ordinary pockets get both mirrors; a pocket straddling an axis
+        // is its own mirror image there, so it only gets the other axis's mirror.
+        var mirrorBoth = [];
+        var mirrorOnlyY = []; // straddles the x-mirror axis
+        var mirrorOnlyX = []; // straddles the y-mirror axis
+        var mirrorNone = [];
         var skipped = 0;
         var reducedRadius = 0;
         var smallestDiagonal = 1e9 * meter;
         var largestDiagonal = 0 * meter;
         var rejects = { "area" : 0, "span" : 0, "round" : 0, "island" : 0, "margin" : 0, "rib" : 0 };
+        const axisTol = 1e-6 * meter;
         for (var bi = 0; bi < size(bodies); bi += 1)
         {
             const b = bodies[bi];
             const localId = id + ("finish" ~ bi);
             var keep = true;
             const toolBox = evBox3d(context, { "topology" : b, "cSys" : cs, "tight" : true });
+            const acrossX = sx && toolBox.minCorner[0] < mid[0] * meter - axisTol && toolBox.maxCorner[0] > mid[0] * meter + axisTol;
+            const acrossY = sy && toolBox.minCorner[1] < mid[1] * meter - axisTol && toolBox.maxCorner[1] > mid[1] * meter + axisTol;
+            // A straddling cell clipped into pieces by the outline or holes: keep only the
+            // base-side pieces; mirroring them recreates the far-side ones exactly.
+            if ((sx && !acrossX && toolBox.maxCorner[0] <= mid[0] * meter + axisTol) ||
+                (sy && !acrossY && toolBox.maxCorner[1] <= mid[1] * meter + axisTol))
+            {
+                opDeleteBodies(context, localId + "farSide", { "entities" : b });
+                continue;
+            }
             const diagonal = norm(vector(toolBox.maxCorner[0] - toolBox.minCorner[0],
                                 toolBox.maxCorner[1] - toolBox.minCorner[1]));
             smallestDiagonal = min(smallestDiagonal, diagonal);
@@ -319,7 +374,17 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 rejects.rib += 1;
             }
             if (keep)
+            {
                 accepted = append(accepted, b);
+                if (acrossX && acrossY)
+                    mirrorNone = append(mirrorNone, b);
+                else if (acrossX)
+                    mirrorOnlyY = append(mirrorOnlyY, b);
+                else if (acrossY)
+                    mirrorOnlyX = append(mirrorOnlyX, b);
+                else
+                    mirrorBoth = append(mirrorBoth, b);
+            }
             else
             {
                 opDeleteBodies(context, localId + "skip", { "entities" : b });
@@ -336,19 +401,43 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                     "; fillet failed: " ~ rejects.round ~ "; enclosed boss / cap topology: " ~ rejects.island ~
                     "; boundary clearance: " ~ rejects.margin ~ "; rib gap: " ~ rejects.rib ~
                     ". These counts identify the failing check; margins were not relaxed.", ["seed", "radius", "maxSpan"]);
-        var cutters = qUnion(accepted);
         // Mirror FINISHED cutters: fillet failures and sliver rejection stay symmetric.
+        var groupBoth = qUnion(mirrorBoth);
+        var groupOnlyX = qUnion(mirrorOnlyX);
         if (sx)
         {
-            opPattern(context, id + "mirrorX", { "entities" : cutters,
-                        "transforms" : [mirrorX], "instanceNames" : ["X"] });
-            cutters = qUnion([cutters, qCreatedBy(id + "mirrorX", EntityType.BODY)]);
+            const toMirror = qUnion([groupBoth, groupOnlyX]);
+            if (size(evaluateQuery(context, toMirror)) > 0)
+            {
+                opPattern(context, id + "mirrorX", { "entities" : toMirror,
+                            "transforms" : [mirrorX], "instanceNames" : ["X"] });
+                const made = qCreatedBy(id + "mirrorX", EntityType.BODY);
+                // Keep the groups apart: the x-copies of y-axis pockets must not be y-mirrored.
+                const madeList = evaluateQuery(context, made);
+                var both = evaluateQuery(context, groupBoth);
+                var onlyX = evaluateQuery(context, groupOnlyX);
+                for (var m in madeList)
+                {
+                    const mb = evBox3d(context, { "topology" : m, "cSys" : cs, "tight" : true });
+                    if (sy && mb.minCorner[1] < mid[1] * meter - axisTol && mb.maxCorner[1] > mid[1] * meter + axisTol)
+                        onlyX = append(onlyX, m);
+                    else
+                        both = append(both, m);
+                }
+                groupBoth = qUnion(both);
+                groupOnlyX = qUnion(onlyX);
+            }
         }
+        var cutters = qUnion([groupBoth, groupOnlyX, qUnion(mirrorOnlyY), qUnion(mirrorNone)]);
         if (sy)
         {
-            opPattern(context, id + "mirrorY", { "entities" : cutters,
-                        "transforms" : [mirrorY], "instanceNames" : ["Y"] });
-            cutters = qUnion([cutters, qCreatedBy(id + "mirrorY", EntityType.BODY)]);
+            const toMirror = qUnion([groupBoth, qUnion(mirrorOnlyY)]);
+            if (size(evaluateQuery(context, toMirror)) > 0)
+            {
+                opPattern(context, id + "mirrorY", { "entities" : toMirror,
+                            "transforms" : [mirrorY], "instanceNames" : ["Y"] });
+                cutters = qUnion([cutters, qCreatedBy(id + "mirrorY", EntityType.BODY)]);
+            }
         }
         const pocketCount = size(evaluateQuery(context, cutters));
         const finishedTools = evaluateQuery(context, cutters);
@@ -831,4 +920,44 @@ function ccwAngle(from is number, to is number) returns number
     while (d >= 2 * PI)
         d -= 2 * PI;
     return d;
+}
+
+// Seeds ON a mirror axis (onXAxis: the vertical line x = middle, else the horizontal
+// line y = middle), one per cell length, each in its own stretch of the axis and as
+// far as possible from the seeds already placed. Returned as orbits under the other
+// mirror (otherMirror), so a straddling cell is mirrored there like any other.
+function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number, onXAxis is boolean, otherMirror is boolean, existing is array) returns array
+{
+    const mid = (lo + hi) / 2;
+    const axis = onXAxis ? 1 : 0;   // the coordinate that varies along the axis
+    const t0 = otherMirror ? mid[axis] : lo[axis];
+    const t1 = hi[axis];
+    const n = max(1, floor((t1 - t0) / spacing));
+    var state = (seed * 7919 + 97) % (2^31 - 1);
+    var placed = existing;
+    var out = [];
+    for (var k = 0; k < n; k += 1)
+    {
+        var best = [];
+        var bestScore = -1;
+        for (var trial = 0; trial < 12; trial += 1)
+        {
+            state = (state * 48271) % (2^31 - 1);
+            const t = t0 + (t1 - t0) * (k + 0.2 + 0.6 * state / (2^31 - 1)) / n;
+            const p = onXAxis ? vector(mid[0], t) : vector(t, mid[1]);
+            const candidates = onXAxis ? seedOrbit(p, lo, hi, false, otherMirror) : seedOrbit(p, lo, hi, otherMirror, false);
+            var score = dot(hi-lo,hi-lo);
+            for (var c in candidates)
+                for (var q in placed)
+                    score = min(score, dot(c-q,c-q));
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = candidates;
+            }
+        }
+        out = concatenateArrays([out, best]);
+        placed = concatenateArrays([placed, best]);
+    }
+    return out;
 }
