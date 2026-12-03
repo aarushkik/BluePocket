@@ -284,6 +284,8 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 disks = append(disks, { "center" : l.center, "radius" : l.radius + definition.holeMargin / meter + rad + clear });
         var exact = 0;
         var cadTrimmed = 0;
+        var coreRegions = [];
+        var coreDrawn = 0;
         for (var i in baseIndices)
         {
             var parts = [cellPolygon(seeds, i, lo, hi)];
@@ -333,45 +335,85 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                         continue;
                     const pocketSketchId = id + ("pocketSketch" ~ i ~ "w" ~ k ~ "b" ~ j);
                     const region = pocketRegion(context, pocketSketchId, fp, pr, rad);
-                    pocketRegions = append(pocketRegions, region);
                     pocketSketchBodies = append(pocketSketchBodies, qCreatedBy(pocketSketchId, EntityType.BODY));
-                    drawn += 1;
-                    if (complex)
-                        cadTrimmed += 1;
+                    // A pocket that would cross the border margin, a slot or a hole ring is
+                    // rebuilt from its unrounded core instead of being trimmed: the core is
+                    // clipped by the outline inset one radius further, then grown back with
+                    // every corner rounded. Trimming the finished pocket would leave sharp
+                    // corners, and shrinking it to round them fails near notches.
+                    if (fitsInside(context, region, definition.face, outerEdges, innerEdges, hasInner,
+                            definition.margin, definition.holeMargin))
+                    {
+                        pocketRegions = append(pocketRegions, region);
+                        drawn += 1;
+                        if (complex)
+                            cadTrimmed += 1;
+                        else
+                            exact += 1;
+                    }
                     else
-                        exact += 1;
+                    {
+                        const coreSketchId = id + ("coreSketch" ~ i ~ "w" ~ k ~ "b" ~ j);
+                        coreRegions = append(coreRegions, pocketRegion(context, coreSketchId, fp, pr, 0));
+                        pocketSketchBodies = append(pocketSketchBodies, qCreatedBy(coreSketchId, EntityType.BODY));
+                        coreDrawn += 1;
+                    }
                 }
             }
         }
-        if (drawn == 0)
+        if (drawn + coreDrawn == 0)
             throw regenError("No pockets fit these settings. Increase cell spacing or reduce the corner radius.", ["cellSize", "radius"]);
-        const sketchRegions = qUnion(pocketRegions);
-        const regionCount = size(evaluateQuery(context, sketchRegions));
-        if (regionCount != drawn)
-            throw regenError("Pocket region tracking mismatch. Drawn / regions: " ~ drawn ~ " / " ~ regionCount ~ ". No cuts were made.");
-        const toolId = id + "pocketTools";
-        opExtrude(context, toolId, {
-                    "entities" : sketchRegions, "direction" : direction,
-                    "endBound" : BoundingType.BLIND, "endDepth" : depth
-                });
-        const extrudedTools = qCreatedBy(toolId, EntityType.BODY);
-        const extrudedCount = size(evaluateQuery(context, extrudedTools));
-        if (extrudedCount != drawn)
-            throw regenError("Pocket extrusion count mismatch. Regions / solids: " ~ regionCount ~ " / " ~ extrudedCount ~ ". No cuts were made.");
-        // INTERSECTION would intersect the disjoint cells with each other.
-        // SUBTRACT_COMPLEMENT clips EACH target against the union of mask bodies.
-        opBoolean(context, id + "trim", {
-                    "targets" : extrudedTools, "tools" : mask,
-                    "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false
-                });
-        const afterHoleTrim = qSubtraction(qBodyType(qSubtraction(qEverything(EntityType.BODY), inputBodies), BodyType.SOLID), outerMask);
-        if (size(evaluateQuery(context, afterHoleTrim)) > 0)
-            opBoolean(context, id + "trimBorder", {
-                        "targets" : afterHoleTrim, "tools" : outerMask,
+        var regionCount = 0;
+        var extrudedCount = 0;
+        if (drawn > 0)
+        {
+            const sketchRegions = qUnion(pocketRegions);
+            regionCount = size(evaluateQuery(context, sketchRegions));
+            if (regionCount != drawn)
+                throw regenError("Pocket region tracking mismatch. Drawn / regions: " ~ drawn ~ " / " ~ regionCount ~ ". No cuts were made.");
+            const toolId = id + "pocketTools";
+            opExtrude(context, toolId, {
+                        "entities" : sketchRegions, "direction" : direction,
+                        "endBound" : BoundingType.BLIND, "endDepth" : depth
+                    });
+            const extrudedTools = qCreatedBy(toolId, EntityType.BODY);
+            extrudedCount = size(evaluateQuery(context, extrudedTools));
+            if (extrudedCount != drawn)
+                throw regenError("Pocket extrusion count mismatch. Regions / solids: " ~ regionCount ~ " / " ~ extrudedCount ~ ". No cuts were made.");
+            // INTERSECTION would intersect the disjoint cells with each other.
+            // SUBTRACT_COMPLEMENT clips EACH target against the union of mask bodies.
+            opBoolean(context, id + "trim", {
+                        "targets" : extrudedTools, "tools" : mask,
                         "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false
                     });
+            const afterHoleTrim = qSubtraction(qBodyType(qSubtraction(qEverything(EntityType.BODY), inputBodies), BodyType.SOLID), outerMask);
+            if (size(evaluateQuery(context, afterHoleTrim)) > 0)
+                opBoolean(context, id + "trimBorder", {
+                            "targets" : afterHoleTrim, "tools" : outerMask,
+                            "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false
+                        });
+            else
+                opDeleteBodies(context, id + "dropOuterMask", { "entities" : outerMask });
+        }
         else
-            opDeleteBodies(context, id + "dropOuterMask", { "entities" : outerMask });
+            opDeleteBodies(context, id + "dropMasks", { "entities" : qUnion([mask, outerMask]) });
+        var coreFailed = 0;
+        if (coreDrawn > 0)
+        {
+            const beforeFit = qUnion(evaluateQuery(context, qEverything(EntityType.BODY)));
+            const fit = try silent(borderFittedPockets(context, id + "fit", definition, qUnion(coreRegions), coreDrawn,
+                        direction, depth, fp.normal, outerEdges, hasInner));
+            if (fit == undefined)
+            {
+                // Never cut with half-built border pockets: leave the plate solid there.
+                const leftovers = qSubtraction(qBodyType(qEverything(EntityType.BODY), BodyType.SOLID), beforeFit);
+                if (size(evaluateQuery(context, leftovers)) > 0)
+                    opDeleteBodies(context, id + "dropFit", { "entities" : leftovers });
+                coreFailed = coreDrawn;
+            }
+            else
+                coreFailed = fit;
+        }
         // The mask is consumed. Query actual surviving new SOLIDS, not ancestry
         // unions that can include the mask or lose split Boolean descendants.
         const clipped = qBodyType(qSubtraction(qEverything(EntityType.BODY), inputBodies), BodyType.SOLID);
@@ -385,13 +427,14 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         var mirrorNone = [];
         var skipped = 0;
         var reducedRadius = 0;
+        var opened = 0;
         var smallestDiagonal = 1e9 * meter;
         var largestDiagonal = 0 * meter;
         var rejects = { "area" : 0, "span" : 0, "round" : 0, "island" : rejectedIslands, "margin" : 0, "rib" : 0 };
         const axisTol = 1e-6 * meter;
         for (var bi = 0; bi < size(bodies); bi += 1)
         {
-            const b = bodies[bi];
+            var b = bodies[bi];
             const localId = id + ("finish" ~ bi);
             var keep = true;
             const toolBox = evBox3d(context, { "topology" : b, "cSys" : cs, "tight" : true });
@@ -434,7 +477,21 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 }
                 if (size(roundEdges) > 0)
                 {
+                    // A pocket the CAD masks trimmed (a concave outline, a slot): round it the
+                    // way the exact profiles are. Shrink it by the radius and grow it back,
+                    // which leaves every trimmed corner room for the full radius, then round
+                    // those corners. (A hair under the radius, so the corner arcs it already
+                    // has don't shrink to nothing on the way.)
+                    // On a copy, so a step that fails partway never leaves a half-shrunk cutter.
                     var rounded = false;
+                    const openedBody = openAndRound(context, localId + "open", b, fp.normal, definition.radius);
+                    if (size(evaluateQuery(context, openedBody)) == 1)
+                    {
+                        b = openedBody;
+                        rounded = true;
+                        opened += 1;
+                    }
+                    if (rounded != true)
                     for (var attempt = 0; attempt < (definition.adaptRadius ? 3 : 1); attempt += 1)
                     {
                         const trialRadius = definition.radius / (2^attempt);
@@ -451,6 +508,8 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                             break;
                         }
                     }
+                    if (rounded == true && sharpCornerCount(context, b, direction) > 0)
+                        rounded = false; // a corner the fillet didn't reach
                     if (rounded != true)
                     {
                         keep = false; // skip the entire orbit, never leave sharp failed fillets
@@ -577,6 +636,10 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 ((!sx && !sy) ? "off" : "") ~ "; holes wrapped: " ~ wrappedHoles ~
                 "; skipped base fragments: " ~ skipped ~
                 "; exact profiles: " ~ exact ~ ", CAD-trimmed: " ~ cadTrimmed ~
+                "; rounded after trimming: " ~ opened ~ "; fitted to the border: " ~ coreDrawn ~
+                " (rounding failed: " ~ coreFailed ~ ")" ~
+                "; dropped (fillet / small / span / boss / border / rib): " ~ rejects.round ~ " / " ~ rejects.area ~ " / " ~
+                rejects.span ~ " / " ~ rejects.island ~ " / " ~ rejects.margin ~ " / " ~ rejects.rib ~
                 "; reduced radii: " ~ reducedRadius ~
                 ". Geometry checked; strength requires material and load validation.");
     });
@@ -595,7 +658,7 @@ function isSharpCorner(context is Context, edge is Query) returns boolean
         return false;
     const n0 = evFaceNormalAtEdge(context, { "edge" : edge, "face" : faces[0], "parameter" : 0.5 });
     const n1 = evFaceNormalAtEdge(context, { "edge" : edge, "face" : faces[1], "parameter" : 0.5 });
-    return cornerHasAngle(n0, n1);
+    return dot(n0, n1) < 1 - 1e-6; // over ~0.08 degrees: not a tangent seam
 }
 
 function largestFirst(context is Context, bodies is array) returns array
@@ -655,6 +718,195 @@ function offsetMask(context is Context, id is Id, args is map) returns boolean
 {
     opOffsetFace(context, id, args);
     return true;
+}
+
+// Shrinks a trimmed cutter by the radius and grows it back, then rounds its sharp corners:
+// every corner ends up the corner radius (to 0.02 mm), with room guaranteed by the opening.
+// Works on a copy: returns the rounded copy (and deletes the original), or nothing (and
+// leaves the original untouched) when any step fails.
+function openAndRound(context is Context, id is Id, body is Query, normal is Vector, radius is ValueWithUnits) returns Query
+{
+    const shrink = radius - 0.01 * millimeter;
+    if (shrink <= 0 * meter)
+        return qNothing();
+    opPattern(context, id + "copy", { "entities" : body, "transforms" : [identityTransform()], "instanceNames" : ["open"] });
+    const copy = qCreatedBy(id + "copy", EntityType.BODY);
+    const done = try silent(openBody(context, id, copy, normal, radius, shrink));
+    if (done != true || size(evaluateQuery(context, copy)) != 1 || sharpCornerCount(context, copy, normal) > 0)
+    {
+        if (size(evaluateQuery(context, copy)) > 0)
+            opDeleteBodies(context, id + "dropCopy", { "entities" : copy });
+        return qNothing();
+    }
+    opDeleteBodies(context, id + "dropOriginal", { "entities" : body });
+    return copy;
+}
+
+function openBody(context is Context, id is Id, body is Query, normal is Vector, radius is ValueWithUnits, shrink is ValueWithUnits) returns boolean
+{
+    opOffsetFace(context, id + "erode", { "moveFaces" : sideFaces(body, normal), "offsetDistance" : -shrink, "reFillet" : false });
+    opOffsetFace(context, id + "grow", { "moveFaces" : sideFaces(body, normal), "offsetDistance" : shrink, "reFillet" : false });
+    const corners = sharpCorners(context, body, normal);
+    if (size(corners) > 0)
+        opFillet(context, id + "round", { "entities" : qUnion(corners), "radius" : radius - 0.02 * millimeter,
+                    "tangentPropagation" : false, "allowEdgeOverflow" : false });
+    return true;
+}
+
+// Vertical (through-cut) edges of a cutter that are still sharp convex corners.
+function sharpCorners(context is Context, body is Query, normal is Vector) returns array
+{
+    var corners = [];
+    for (var e in evaluateQuery(context, qOwnedByBody(body, EntityType.EDGE)))
+    {
+        const curve = evCurveDefinition(context, { "edge" : e });
+        if (curve is Line && abs(dot(curve.direction, normal)) > 0.999999 &&
+            evEdgeConvexity(context, { "edge" : e }) == EdgeConvexityType.CONVEX && isSharpCorner(context, e))
+            corners = append(corners, e);
+    }
+    return corners;
+}
+
+function sharpCornerCount(context is Context, body is Query, normal is Vector) returns number
+{
+    return size(sharpCorners(context, body, normal));
+}
+
+// The rounded pocket lies on the plate face, clear of the outline by the margin and of
+// every hole or slot by the ring.
+function fitsInside(context is Context, region is Query, face is Query, outerEdges is Query, innerEdges is Query,
+        hasInner is boolean, margin is ValueWithUnits, holeMargin is ValueWithUnits) returns boolean
+{
+    if (evDistance(context, { "side0" : region, "side1" : face }).distance > 1e-9 * meter)
+        return false;
+    return clearOfBoundary(context, region, outerEdges, innerEdges, hasInner, margin, holeMargin);
+}
+
+// Pockets near the border, slots and crowded holes: unrounded cores clipped by the plate
+// face inset by margin + radius (holes grown by ring + radius), then grown back by the
+// radius with every corner filleted at it. Growing never runs out of room the way
+// shrinking does, so each corner gets the full radius. Returns how many pieces failed
+// (deleted; the plate stays solid there).
+function borderFittedPockets(context is Context, id is Id, definition is map, regions is Query, count is number,
+        direction is Vector, depth is ValueWithUnits, normal is Vector, outerEdges is Query, hasInner is boolean) returns number
+{
+    if (size(evaluateQuery(context, regions)) != count)
+        throw regenError("Border pocket region tracking mismatch. No cuts were made.");
+    const before = qUnion(evaluateQuery(context, qEverything(EntityType.BODY)));
+    const clear = 1e-5 * meter;
+    const grow = definition.radius - 0.01 * millimeter;
+    opExtrude(context, id + "tools", { "entities" : regions, "direction" : direction,
+                "endBound" : BoundingType.BLIND, "endDepth" : depth });
+    const tools = qCreatedBy(id + "tools", EntityType.BODY);
+    // Hole mask: the face with its holes and slots grown by ring + radius.
+    opExtrude(context, id + "holeMask", { "entities" : definition.face, "direction" : direction,
+                "endBound" : BoundingType.BLIND, "endDepth" : depth });
+    const holeMask = qCreatedBy(id + "holeMask", EntityType.BODY);
+    if (hasInner)
+    {
+        var holeSides = [];
+        for (var f in evaluateQuery(context, qNonCapEntity(id + "holeMask", EntityType.FACE)))
+            if (evDistance(context, { "side0" : f, "side1" : outerEdges }).distance > 1e-8 * meter)
+                holeSides = append(holeSides, f);
+        if (size(holeSides) > 0)
+            opOffsetFace(context, id + "growHoles", { "moveFaces" : qUnion(holeSides),
+                        "offsetDistance" : -(definition.holeMargin + definition.radius + clear), "reFillet" : false });
+    }
+    // Border mask: the outline (holes filled) inset by margin + radius.
+    opExtrude(context, id + "outerMask", { "entities" : definition.face, "direction" : direction,
+                "endBound" : BoundingType.BLIND, "endDepth" : depth });
+    const outerMask = qCreatedBy(id + "outerMask", EntityType.BODY);
+    if (hasInner)
+    {
+        var fill = [];
+        for (var f in evaluateQuery(context, qNonCapEntity(id + "outerMask", EntityType.FACE)))
+            if (evDistance(context, { "side0" : f, "side1" : outerEdges }).distance > 1e-8 * meter)
+                fill = append(fill, f);
+        opDeleteFace(context, id + "fillHoles", { "deleteFaces" : qUnion(fill), "includeFillet" : false,
+                    "capVoid" : false, "leaveOpen" : false });
+    }
+    opOffsetFace(context, id + "insetOuter", { "moveFaces" : qNonCapEntity(id + "outerMask", EntityType.FACE),
+                "offsetDistance" : -(definition.margin + definition.radius + clear), "reFillet" : false });
+    opBoolean(context, id + "trim", { "targets" : tools, "tools" : holeMask,
+                "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false });
+    const afterHoles = qSubtraction(qSubtraction(qBodyType(qEverything(EntityType.BODY), BodyType.SOLID), before), outerMask);
+    if (size(evaluateQuery(context, afterHoles)) > 0)
+        opBoolean(context, id + "trimBorder", { "targets" : afterHoles, "tools" : outerMask,
+                    "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false });
+    else
+        opDeleteBodies(context, id + "dropOuter", { "entities" : outerMask });
+    const pieces = evaluateQuery(context, qSubtraction(qBodyType(qEverything(EntityType.BODY), BodyType.SOLID), before));
+    var failed = 0;
+    for (var n = 0; n < size(pieces); n += 1)
+    {
+        // Copy first: a failed offset must not leave a half-grown piece behind.
+        opPattern(context, id + ("copy" ~ n), { "entities" : pieces[n], "transforms" : [identityTransform()], "instanceNames" : ["c"] });
+        const copy = qCreatedBy(id + ("copy" ~ n), EntityType.BODY);
+        var done = try silent(growAndRound(context, id + ("grow" ~ n), copy, normal, grow));
+        if (done == true)
+        {
+            opDeleteBodies(context, id + ("dropPiece" ~ n), { "entities" : pieces[n] });
+            continue;
+        }
+        if (size(evaluateQuery(context, copy)) > 0)
+            opDeleteBodies(context, id + ("dropCopy" ~ n), { "entities" : copy });
+        // A thin tip against a curved edge: offset faces stop meeting there. Build the same
+        // rounded shape as a union instead: the piece, a slab on every side face and a
+        // cylinder at every corner.
+        const beforeUnion = qUnion(evaluateQuery(context, qEverything(EntityType.BODY)));
+        done = try silent(growByUnion(context, id + ("union" ~ n), pieces[n], normal, grow));
+        if (done != true)
+        {
+            const partial = qUnion([pieces[n], qSubtraction(qBodyType(qEverything(EntityType.BODY), BodyType.SOLID), beforeUnion)]);
+            if (size(evaluateQuery(context, partial)) > 0)
+                opDeleteBodies(context, id + ("drop" ~ n), { "entities" : partial });
+            failed += 1;
+        }
+    }
+    return failed;
+}
+
+// Offset by the radius, then fillet the corners the offset left sharp at that radius
+// (a hair under, so neighboring fillets on a very short edge don't collide).
+function growAndRound(context is Context, id is Id, body is Query, normal is Vector, grow is ValueWithUnits) returns boolean
+{
+    opOffsetFace(context, id + "offset", { "moveFaces" : sideFaces(body, normal), "offsetDistance" : grow, "reFillet" : false });
+    const corners = sharpCorners(context, body, normal);
+    if (size(corners) > 0)
+        opFillet(context, id + "round", { "entities" : qUnion(corners), "radius" : grow - 0.001 * millimeter,
+                    "tangentPropagation" : false, "allowEdgeOverflow" : false });
+    if (size(evaluateQuery(context, body)) != 1 || sharpCornerCount(context, body, normal) > 0)
+        throw regenError("Border pocket rounding failed.");
+    return true;
+}
+
+// Piece grown by the radius as a Minkowski sum: one slab per side face, one cylinder per
+// sharp corner, all united with the piece.
+function growByUnion(context is Context, id is Id, body is Query, normal is Vector, grow is ValueWithUnits) returns boolean
+{
+    var parts = [];
+    const faces = evaluateQuery(context, sideFaces(body, normal));
+    for (var i = 0; i < size(faces); i += 1)
+    {
+        opThicken(context, id + ("slab" ~ i), { "entities" : faces[i], "thickness1" : grow, "thickness2" : 0 * meter });
+        parts = append(parts, qCreatedBy(id + ("slab" ~ i), EntityType.BODY));
+    }
+    const corners = sharpCorners(context, body, normal);
+    for (var i = 0; i < size(corners); i += 1)
+    {
+        const ends = evEdgeTangentLines(context, { "edge" : corners[i], "parameters" : [0, 1] });
+        fCylinder(context, id + ("pin" ~ i), { "bottomCenter" : ends[0].origin, "topCenter" : ends[1].origin, "radius" : grow });
+        parts = append(parts, qCreatedBy(id + ("pin" ~ i), EntityType.BODY));
+    }
+    opBoolean(context, id + "join", { "tools" : qUnion(concatenateArrays([[body], parts])),
+                "operationType" : BooleanOperationType.UNION });
+    return true;
+}
+
+function sideFaces(body is Query, normal is Vector) returns Query
+{
+    const faces = qOwnedByBody(body, EntityType.FACE);
+    return qSubtraction(faces, qParallelPlanes(faces, normal));
 }
 
 function roundTool(context is Context, id is Id, args is map) returns boolean
