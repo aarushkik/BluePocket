@@ -52,7 +52,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         }
         annotation { "Name" : "Wrap pockets around other holes", "Default" : true }
         definition.splitAtHoles is boolean;
-        annotation { "Name" : "Symmetry", "Default" : PlateSymmetry.AUTO }
+        annotation { "Name" : "Symmetry", "Default" : PlateSymmetry.OFF }
         definition.symmetry is PlateSymmetry;
         annotation { "Name" : "Auto-align to longest straight edge", "Default" : true }
         definition.autoAlign is boolean;
