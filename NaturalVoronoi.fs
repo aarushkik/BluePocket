@@ -41,6 +41,8 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         isInteger(definition.seed, { (unitless) : [1, 7, 9999] } as IntegerBoundSpec);
         annotation { "Name" : "Gentle relaxation passes" }
         isInteger(definition.relax, { (unitless) : [0, 1, 3] } as IntegerBoundSpec);
+        annotation { "Name" : "Wrap pockets around holes", "Default" : true }
+        definition.splitAtHoles is boolean;
         annotation { "Name" : "Symmetry", "Default" : PlateSymmetry.AUTO }
         definition.symmetry is PlateSymmetry;
         annotation { "Name" : "Auto-align to longest straight edge", "Default" : true }
@@ -162,17 +164,43 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         var pocketRegions = [];
         var pocketSketchBodies = [];
         var drawn = 0;
+        var wrappedHoles = 0;
+        const inset = (definition.rib / 2 + definition.radius) / meter;
+        // A hole in the middle of a cell would leave its ring as an island inside the
+        // pocket, and that pocket is then rejected (a big solid patch). Instead, cut
+        // the cell into wedges from the hole to the cell's corners: the ring stays,
+        // with ribs running out from it, like the plate lab layouts.
+        const holes = definition.splitAtHoles ? holeCenters(context, definition.face, cs, lo, hi) : [];
         for (var i = 0; i < size(seeds); i += mult)
         {
-            const p = cleanPolygon(insetPolygon(cellPolygon(seeds, i, lo, hi),
-                        (definition.rib / 2 + definition.radius) / meter));
-            if (size(p) < 3 || area(p) < 1e-12)
-                continue;
-            const pocketSketchId = id + ("pocketSketch" ~ i);
-            const region = pocketRegion(context, pocketSketchId, fp, p, definition.radius / meter);
-            pocketRegions = append(pocketRegions, region);
-            pocketSketchBodies = append(pocketSketchBodies, qCreatedBy(pocketSketchId, EntityType.BODY));
-            drawn += 1;
+            var parts = [cellPolygon(seeds, i, lo, hi)];
+            for (var h in holes)
+            {
+                var next = [];
+                for (var part in parts)
+                {
+                    const core = insetPolygon(part, inset);
+                    var pieces = [part];
+                    if (size(part) >= 3 && size(core) >= 3 && insideConvex(core, h))
+                        pieces = wedges(part, h);
+                    if (size(pieces) > 1)
+                        wrappedHoles += 1;
+                    for (var piece in pieces)
+                        next = append(next, piece);
+                }
+                parts = next;
+            }
+            for (var k = 0; k < size(parts); k += 1)
+            {
+                const p = cleanPolygon(insetPolygon(parts[k], inset));
+                if (size(p) < 3 || area(p) < 1e-12)
+                    continue;
+                const pocketSketchId = id + ("pocketSketch" ~ i ~ "w" ~ k);
+                const region = pocketRegion(context, pocketSketchId, fp, p, definition.radius / meter);
+                pocketRegions = append(pocketRegions, region);
+                pocketSketchBodies = append(pocketSketchBodies, qCreatedBy(pocketSketchId, EntityType.BODY));
+                drawn += 1;
+            }
         }
         if (drawn == 0)
             throw regenError("No pockets fit these settings. Increase cell spacing or reduce the corner radius.", ["cellSize", "radius"]);
@@ -346,7 +374,8 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         reportFeatureInfo(context, id, pocketCount ~ " pockets; " ~
                 roundToPrecision(100 * (1 - afterVolume / beforeVolume), 1) ~
                 "% volume removed; symmetry " ~ (sx ? "X" : "") ~ (sy ? "Y" : "") ~
-                ((!sx && !sy) ? "off" : "") ~ "; skipped base fragments: " ~ skipped ~
+                ((!sx && !sy) ? "off" : "") ~ "; holes wrapped: " ~ wrappedHoles ~
+                "; skipped base fragments: " ~ skipped ~
                 "; adapted clipped-corner radii: " ~ reducedRadius ~
                 ". Geometry checked; strength requires material and load validation.");
     });
@@ -682,4 +711,124 @@ function drawRounded(sk, prefix is string, p is array, radius is number)
                         "mid" : (b+radius*normalize(n0+n1))*meter,
                         "end" : (b+radius*n1)*meter });
     }
+}
+
+// Centers of the face's inner loops (holes and slots), in the pattern plane, sorted
+// so the layout doesn't depend on edge order. The exterior loop is the one whose
+// box is the whole face's box. Exact clearance still comes from the CAD mask.
+function holeCenters(context is Context, face is Query, cs is CoordSystem, lo is Vector, hi is Vector) returns array
+{
+    const all = qAdjacent(face, AdjacencyType.EDGE, EntityType.EDGE);
+    var remaining = all;
+    var centers = [];
+    while (size(evaluateQuery(context, remaining)) > 0)
+    {
+        var loop = evaluateQuery(context, remaining)[0];
+        var count = 0;
+        while (size(evaluateQuery(context, loop)) > count)
+        {
+            count = size(evaluateQuery(context, loop));
+            loop = qUnion([loop, qIntersection([all, qAdjacent(loop, AdjacencyType.VERTEX, EntityType.EDGE)])]);
+        }
+        const bb = evBox3d(context, { "topology" : loop, "cSys" : cs, "tight" : true });
+        const a = vector(bb.minCorner[0], bb.minCorner[1]) / meter;
+        const b = vector(bb.maxCorner[0], bb.maxCorner[1]) / meter;
+        if (norm(a-lo) + norm(b-hi) > 1e-7)
+            centers = append(centers, (a+b)/2);
+        remaining = qSubtraction(remaining, loop);
+    }
+    return sortPoints(centers);
+}
+
+function sortPoints(points is array) returns array
+{
+    var out = [];
+    for (var p in points)
+    {
+        var next = [];
+        var inserted = false;
+        for (var q in out)
+        {
+            if (!inserted && (p[0] < q[0] || (p[0] == q[0] && p[1] < q[1])))
+            {
+                next = append(next, p);
+                inserted = true;
+            }
+            next = append(next, q);
+        }
+        if (!inserted)
+            next = append(next, p);
+        out = next;
+    }
+    return out;
+}
+
+// Strictly inside a counterclockwise convex polygon.
+function insideConvex(p is array, h is Vector) returns boolean
+{
+    for (var i = 0; i < size(p); i += 1)
+    {
+        const e = p[(i+1)%size(p)] - p[i];
+        const d = h - p[i];
+        if (e[0]*d[1] - e[1]*d[0] <= 1e-12)
+            return false;
+    }
+    return true;
+}
+
+// Splits a counterclockwise convex cell into three convex wedges meeting at h, along
+// lines to three of its corners chosen as evenly around h as possible.
+function wedges(p is array, h is Vector) returns array
+{
+    const n = size(p);
+    if (n < 3)
+        return [p];
+    var ang = [];
+    for (var v in p)
+        ang = append(ang, atan2(v[1]-h[1], v[0]-h[0]) / radian);
+    var best = [];
+    var bestGap = 2 * PI;
+    for (var a = 0; a < n; a += 1)
+        for (var b = a + 1; b < n; b += 1)
+            for (var c = b + 1; c < n; c += 1)
+            {
+                const g1 = ccwAngle(ang[a], ang[b]);
+                const g2 = ccwAngle(ang[b], ang[c]);
+                const g3 = 2 * PI - g1 - g2;
+                const g = max(g1, max(g2, g3));
+                if (g < bestGap - 1e-9)
+                {
+                    bestGap = g;
+                    best = [a, b, c];
+                }
+            }
+    if (size(best) != 3 || bestGap >= PI - 1e-6)
+        return [p];
+    var out = [];
+    for (var k = 0; k < 3; k += 1)
+    {
+        const s = best[k];
+        const e = best[(k+1)%3];
+        var w = [h];
+        var j = s;
+        while (true)
+        {
+            w = append(w, p[j]);
+            if (j == e)
+                break;
+            j = (j + 1) % n;
+        }
+        out = append(out, w);
+    }
+    return out;
+}
+
+function ccwAngle(from is number, to is number) returns number
+{
+    var d = to - from;
+    while (d < 0)
+        d += 2 * PI;
+    while (d >= 2 * PI)
+        d -= 2 * PI;
+    return d;
 }
