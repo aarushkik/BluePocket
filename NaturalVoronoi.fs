@@ -24,14 +24,16 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         annotation { "Name" : "Plate face", "Filter" : EntityType.FACE && GeometryType.PLANE, "MaxNumberOfPicks" : 1 }
         definition.face is Query;
         annotation { "Name" : "Cell spacing" }
-        isLength(definition.cellSize, { (millimeter) : [10, 38, 150] } as LengthBoundSpec);
+        isLength(definition.cellSize, { (millimeter) : [10, 32, 150] } as LengthBoundSpec);
         annotation { "Name" : "Minimum rib width" }
         isLength(definition.rib, { (millimeter) : [1, 5, 30] } as LengthBoundSpec);
-        annotation { "Name" : "Border and hole margin" }
-        isLength(definition.margin, { (millimeter) : [1, 7, 50] } as LengthBoundSpec);
+        annotation { "Name" : "Border margin" }
+        isLength(definition.margin, { (millimeter) : [1, 5.5, 50] } as LengthBoundSpec);
+        annotation { "Name" : "Ring around holes" }
+        isLength(definition.holeMargin, { (millimeter) : [0.5, 2.5, 50] } as LengthBoundSpec);
         annotation { "Name" : "Pocket corner radius" }
         isLength(definition.radius, { (millimeter) : [0, 3, 15] } as LengthBoundSpec);
-        annotation { "Name" : "Adapt radius at clipped corners", "Default" : true }
+        annotation { "Name" : "Allow smaller radius where CAD trims a pocket", "Default" : false }
         definition.adaptRadius is boolean;
         annotation { "Name" : "Maximum pocket diagonal" }
         isLength(definition.maxSpan, { (millimeter) : [10, 80, 250] } as LengthBoundSpec);
@@ -68,7 +70,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
     }
     {
         if (definition.margin < definition.rib)
-            throw regenError("Use a border / hole margin at least as wide as the ribs.", ["margin"]);
+            throw regenError("Use a border margin at least as wide as the ribs.", ["margin"]);
         // Freeze pre-existing body identities before any helper geometry exists.
         const inputBodies = qUnion(evaluateQuery(context, qEverything(EntityType.BODY)));
         const original = evaluateQuery(context, qOwnerBody(definition.face));
@@ -142,26 +144,62 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
             if (definition.symmetry == PlateSymmetry.Y)
                 sx = false;
         }
-        // Negative offset shrinks the outside and expands holes simultaneously.
-        // Some crowded/thin topologies cannot be offset by the CAD kernel. Fail
-        // explicitly in that case; never fall back to an unprotected rectangle.
-        const offsetOK = try silent(offsetMask(context, id + "insetMask", {
-                        "moveFaces" : qNonCapEntity(maskId, EntityType.FACE),
+        // The face's loops: the outline, and the holes / slots inside it.
+        const faceLoopInfo = faceLoops(context, definition.face, cs, lo, hi);
+        const outerEdges = faceLoopInfo.outer;
+        const innerEdges = qSubtraction(edges, outerEdges);
+        const hasInner = size(evaluateQuery(context, innerEdges)) > 0;
+        // Two CAD masks, each a safety net behind the exact 2D profiles below: `mask` is the
+        // face with its holes grown by the hole ring, `outerMask` the outline (holes filled)
+        // shrunk by the border margin. A pocket is clipped by both.
+        const maskSides = evaluateQuery(context, qNonCapEntity(maskId, EntityType.FACE));
+        var holeSides = [];
+        for (var f in maskSides)
+            if (evDistance(context, { "side0" : f, "side1" : outerEdges }).distance > 1e-8 * meter)
+                holeSides = append(holeSides, f);
+        if (size(holeSides) > 0)
+        {
+            const holeOK = try silent(offsetMask(context, id + "insetMask", {
+                            "moveFaces" : qUnion(holeSides),
+                            "offsetDistance" : -definition.holeMargin, "reFillet" : false
+                        }));
+            if (holeOK != true || size(evaluateQuery(context, mask)) == 0)
+                throw regenError("Growing the holes by the ring width failed. Holes may be closer together than twice the ring. Reduce Ring around holes.", ["holeMargin", "face"]);
+        }
+        const outerMaskId = id + "outerMask";
+        opExtrude(context, outerMaskId, {
+                    "entities" : definition.face, "direction" : direction,
+                    "endBound" : BoundingType.BLIND, "endDepth" : depth
+                });
+        const outerMask = qCreatedBy(outerMaskId, EntityType.BODY);
+        if (hasInner)
+        {
+            var fill = [];
+            for (var f in evaluateQuery(context, qNonCapEntity(outerMaskId, EntityType.FACE)))
+                if (evDistance(context, { "side0" : f, "side1" : outerEdges }).distance > 1e-8 * meter)
+                    fill = append(fill, f);
+            const fillOK = try silent(deleteHoleFaces(context, id + "fillHoles", qUnion(fill)));
+            if (fillOK != true)
+                throw regenError("Could not build the border mask (filling the holes failed). Split the face or simplify its holes.", ["face"]);
+        }
+        // Negative offset shrinks the outline. Fail explicitly if the kernel can't; never
+        // fall back to an unprotected rectangle.
+        const offsetOK = try silent(offsetMask(context, id + "insetOuter", {
+                        "moveFaces" : qNonCapEntity(outerMaskId, EntityType.FACE),
                         "offsetDistance" : -definition.margin, "reFillet" : false
                     }));
-        if (offsetOK != true || size(evaluateQuery(context, mask)) == 0)
-            throw regenError("The exact face inset failed. A narrow neck or crowded holes may be smaller than twice the margin. Split the face into pocketing regions or reduce the margin deliberately.", ["margin", "face"]);
+        if (offsetOK != true || size(evaluateQuery(context, outerMask)) == 0)
+            throw regenError("The exact border inset failed. A narrow neck may be smaller than twice the margin. Split the face into pocketing regions or reduce the margin deliberately.", ["margin", "face"]);
 
         const mult = (sx ? 2 : 1) * (sy ? 2 : 1);
         // Seeds are kept as mirror orbits. kind: "both" = mirrored by every active
         // mirror; "x" = on the x-mirror axis (vertical middle line), only mirrored by
         // the other one; "y" = on the y-mirror axis; "none" = on both axes.
         const spacing = definition.cellSize / meter;
-        const loops = (definition.anchorHoles || definition.splitAtHoles) ?
-                holeLoops(context, definition.face, cs, lo, hi) : [];
+        const loops = faceLoopInfo.holes;
         // Screw holes become Voronoi corners: struts run straight into their rings.
         const anchored = definition.anchorHoles ?
-                anchorHoles(loops, lo, hi, spacing, definition.margin / meter, definition.strutsPerHole, definition.seed, sx, sy) :
+                anchorHoles(loops, lo, hi, spacing, definition.holeMargin / meter, definition.strutsPerHole, definition.seed, sx, sy) :
                 { "orbits" : [], "holes" : [] };
         var orbits = anchored.orbits;
         // Mirrored seed pairs put a cell edge exactly on each mirror axis: one long
@@ -218,6 +256,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         var pocketSketchBodies = [];
         var drawn = 0;
         var wrappedHoles = 0;
+        var rejectedIslands = 0;
         const inset = (definition.rib / 2 + definition.radius) / meter;
         // A hole in the middle of a cell would leave its ring as an island inside the
         // pocket, and that pocket is then rejected (a big solid patch). Instead, cut
@@ -230,6 +269,21 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
             for (var l in loops)
                 if (!nearAnchoredHole(l.center, anchored.holes))
                     holes = append(holes, l.center);
+        // Exact clearances drawn into each profile BEFORE it is rounded, so every corner of
+        // every pocket (along the border and around holes too) gets the same corner radius.
+        // The core polygon is the pocket shrunk by the radius: it must stay margin + radius
+        // inside the outline and ring + radius outside each round hole. A hair (clear) more,
+        // so the CAD masks never touch the finished pockets.
+        const clear = 1e-5;
+        const rad = definition.radius / meter;
+        const hull = outlineHull(context, outerEdges, fp);
+        const coreOutline = size(hull) >= 3 ? insetPolygon(hull, definition.margin / meter + rad + clear) : [];
+        var disks = [];
+        for (var l in loops)
+            if (l.circle == true)
+                disks = append(disks, { "center" : l.center, "radius" : l.radius + definition.holeMargin / meter + rad + clear });
+        var exact = 0;
+        var cadTrimmed = 0;
         for (var i in baseIndices)
         {
             var parts = [cellPolygon(seeds, i, lo, hi)];
@@ -252,14 +306,41 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
             }
             for (var k = 0; k < size(parts); k += 1)
             {
-                const p = cleanPolygon(insetPolygon(parts[k], inset));
+                var p = cleanPolygon(insetPolygon(parts[k], inset));
+                if (size(p) >= 3 && size(coreOutline) >= 3)
+                    p = cleanPolygon(clipConvex(p, coreOutline));
                 if (size(p) < 3 || area(p) < 1e-12)
                     continue;
-                const pocketSketchId = id + ("pocketSketch" ~ i ~ "w" ~ k);
-                const region = pocketRegion(context, pocketSketchId, fp, p, definition.radius / meter);
-                pocketRegions = append(pocketRegions, region);
-                pocketSketchBodies = append(pocketSketchBodies, qCreatedBy(pocketSketchId, EntityType.BODY));
-                drawn += 1;
+                const bitten = biteProfiles(p, disks);
+                if (bitten.island)
+                {
+                    rejectedIslands += 1; // a hole ring would float inside this pocket
+                    continue;
+                }
+                var profiles = bitten.profiles;
+                var complex = bitten.complex;
+                for (var pr in profiles)
+                    if (!profileCornersConvex(pr))
+                        complex = true;
+                if (complex)
+                    profiles = [plainProfile(p)]; // overlapping rings: the CAD masks trim it
+                else if (size(profiles) > 1)
+                    profiles = spacedPieces(profiles, definition.rib / meter + 2 * rad);
+                for (var j = 0; j < size(profiles); j += 1)
+                {
+                    const pr = profiles[j];
+                    if (profileArea(pr) < 1e-12)
+                        continue;
+                    const pocketSketchId = id + ("pocketSketch" ~ i ~ "w" ~ k ~ "b" ~ j);
+                    const region = pocketRegion(context, pocketSketchId, fp, pr, rad);
+                    pocketRegions = append(pocketRegions, region);
+                    pocketSketchBodies = append(pocketSketchBodies, qCreatedBy(pocketSketchId, EntityType.BODY));
+                    drawn += 1;
+                    if (complex)
+                        cadTrimmed += 1;
+                    else
+                        exact += 1;
+                }
             }
         }
         if (drawn == 0)
@@ -283,6 +364,14 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                     "targets" : extrudedTools, "tools" : mask,
                     "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false
                 });
+        const afterHoleTrim = qSubtraction(qBodyType(qSubtraction(qEverything(EntityType.BODY), inputBodies), BodyType.SOLID), outerMask);
+        if (size(evaluateQuery(context, afterHoleTrim)) > 0)
+            opBoolean(context, id + "trimBorder", {
+                        "targets" : afterHoleTrim, "tools" : outerMask,
+                        "operationType" : BooleanOperationType.SUBTRACT_COMPLEMENT, "keepTools" : false
+                    });
+        else
+            opDeleteBodies(context, id + "dropOuterMask", { "entities" : outerMask });
         // The mask is consumed. Query actual surviving new SOLIDS, not ancestry
         // unions that can include the mask or lose split Boolean descendants.
         const clipped = qBodyType(qSubtraction(qEverything(EntityType.BODY), inputBodies), BodyType.SOLID);
@@ -298,7 +387,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         var reducedRadius = 0;
         var smallestDiagonal = 1e9 * meter;
         var largestDiagonal = 0 * meter;
-        var rejects = { "area" : 0, "span" : 0, "round" : 0, "island" : 0, "margin" : 0, "rib" : 0 };
+        var rejects = { "area" : 0, "span" : 0, "round" : 0, "island" : rejectedIslands, "margin" : 0, "rib" : 0 };
         const axisTol = 1e-6 * meter;
         for (var bi = 0; bi < size(bodies); bi += 1)
         {
@@ -382,7 +471,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 rejects.island += 1;
             }
             // Verify the real CAD distance instead of trusting offset topology.
-            if (keep && evDistance(context, { "side0" : b, "side1" : edges }).distance < definition.margin - 0.001 * millimeter)
+            if (keep && !clearOfBoundary(context, b, outerEdges, innerEdges, hasInner, definition.margin, definition.holeMargin))
             {
                 keep = false;
                 rejects.margin += 1;
@@ -465,7 +554,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         const finishedTools = evaluateQuery(context, cutters);
         for (var ti = 0; ti < size(finishedTools); ti += 1)
         {
-            if (evDistance(context, { "side0" : finishedTools[ti], "side1" : edges }).distance < definition.margin - 0.001 * millimeter)
+            if (!clearOfBoundary(context, finishedTools[ti], outerEdges, innerEdges, hasInner, definition.margin, definition.holeMargin))
                 throw regenError("A mirrored pocket failed the boundary clearance check. Disable symmetry or change the seed.", ["symmetry", "seed"]);
             if (ti > 0 && evDistance(context, { "side0" : finishedTools[ti],
                             "side1" : qUnion(subArray(finishedTools, 0, ti)) }).distance < definition.rib - 0.001 * millimeter)
@@ -487,7 +576,8 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 "% volume removed; symmetry " ~ (sx ? "X" : "") ~ (sy ? "Y" : "") ~
                 ((!sx && !sy) ? "off" : "") ~ "; holes wrapped: " ~ wrappedHoles ~
                 "; skipped base fragments: " ~ skipped ~
-                "; adapted clipped-corner radii: " ~ reducedRadius ~
+                "; exact profiles: " ~ exact ~ ", CAD-trimmed: " ~ cadTrimmed ~
+                "; reduced radii: " ~ reducedRadius ~
                 ". Geometry checked; strength requires material and load validation.");
     });
 
@@ -756,17 +846,20 @@ function cleanPolygon(p is array) returns array
 // Solve each closed pocket independently. Shared-sketch region generation
 // collapsed 12 profiles into one plate-sized region in the reported document.
 // Validate the solved geometry against the analytic convex rounded profile.
-function pocketRegion(context is Context, id is Id, fp is Plane, p is array, radius is number) returns Query
+function pocketRegion(context is Context, id is Id, fp is Plane, pr is map, radius is number) returns Query
 {
+    const p = pr.p;
     var sk = newSketchOnPlane(context, id, { "sketchPlane" : fp });
-    drawRounded(sk, "p", p, radius);
+    drawProfile(sk, "p", pr, radius);
     skSolve(sk);
     const regions = evaluateQuery(context, qSketchRegion(id));
     if (size(regions) != 1)
         throw regenError("Pocket sketch " ~ id ~ " produced " ~ size(regions) ~
                 " regions; expected exactly one closed profile. No cuts were made.");
     const region = regions[0];
-    const expectedArea = roundedProfileArea(p, radius) * meter^2;
+    // Steiner: core area + radius x core perimeter + pi radius^2 (bites shrink by the
+    // radius, corners gain an arc of it; exact while every bite is wider than the radius).
+    const expectedArea = (profileArea(pr) + radius * profilePerimeter(pr) + PI * radius^2) * meter^2;
     const actualArea = evArea(context, { "entities" : region });
     if (abs(actualArea - expectedArea) > max(0.001 * millimeter^2, expectedArea * 1e-6))
         throw regenError("Pocket sketch " ~ id ~ " area mismatch. Expected / actual mm^2: " ~
@@ -917,15 +1010,16 @@ function ccwAngle(from is number, to is number) returns number
     return d;
 }
 
-// The face's inner loops (holes and slots) in the pattern plane: center and half the
-// larger box side, sorted so the layout doesn't depend on edge order. The exterior
-// loop is the one whose box is the whole face's box. Clearance still comes from the CAD mask.
-function holeLoops(context is Context, face is Query, cs is CoordSystem, lo is Vector, hi is Vector) returns array
+// The face's loops in the pattern plane. outer: the outline's edges (the loop whose box is
+// the whole face's box). holes: each inner loop's center and half its larger box side,
+// circle: true when the loop is one round hole (all its edges on one circle), sorted so
+// the layout doesn't depend on edge order.
+function faceLoops(context is Context, face is Query, cs is CoordSystem, lo is Vector, hi is Vector) returns map
 {
     const all = qAdjacent(face, AdjacencyType.EDGE, EntityType.EDGE);
     var remaining = all;
-    var centers = [];
-    var radii = {};
+    var outer = qNothing();
+    var found = [];
     while (size(evaluateQuery(context, remaining)) > 0)
     {
         var loop = evaluateQuery(context, remaining)[0];
@@ -941,20 +1035,502 @@ function holeLoops(context is Context, face is Query, cs is CoordSystem, lo is V
         if (norm(a-lo) + norm(b-hi) > 1e-7)
         {
             const c = (a+b)/2;
-            centers = append(centers, c);
-            radii[size(centers) - 1] = max(b[0]-a[0], b[1]-a[1]) / 2;
+            const r = max(b[0]-a[0], b[1]-a[1]) / 2;
+            var circle = true;
+            for (var e in evaluateQuery(context, loop))
+            {
+                const curve = evCurveDefinition(context, { "edge" : e });
+                if (!(curve is Circle))
+                {
+                    circle = false;
+                    continue;
+                }
+                const cc = vector(fromWorld(cs, curve.coordSystem.origin)[0], fromWorld(cs, curve.coordSystem.origin)[1]) / meter;
+                if (norm(cc - c) > 1e-7 || abs(curve.radius / meter - r) > 1e-7)
+                    circle = false;
+            }
+            found = append(found, { "center" : c, "radius" : r, "circle" : circle });
         }
+        else
+            outer = qUnion([outer, loop]);
         remaining = qSubtraction(remaining, loop);
     }
+    var centers = [];
+    for (var f in found)
+        centers = append(centers, f.center);
     var out = [];
     for (var c in sortPoints(centers))
-        for (var i = 0; i < size(centers); i += 1)
-            if (norm(centers[i] - c) < 1e-12)
+        for (var f in found)
+            if (norm(f.center - c) < 1e-12)
             {
-                out = append(out, { "center" : c, "radius" : radii[i] });
+                out = append(out, f);
                 break;
             }
+    return { "outer" : outer, "holes" : out };
+}
+
+function deleteHoleFaces(context is Context, id is Id, faces is Query) returns boolean
+{
+    opDeleteFace(context, id, { "deleteFaces" : faces, "includeFillet" : false, "capVoid" : false, "leaveOpen" : false });
+    return true;
+}
+
+// The pocket is clear of the outline by the border margin and of the holes by the ring.
+function clearOfBoundary(context is Context, body is Query, outerEdges is Query, innerEdges is Query, hasInner is boolean,
+        margin is ValueWithUnits, holeMargin is ValueWithUnits) returns boolean
+{
+    if (evDistance(context, { "side0" : body, "side1" : outerEdges }).distance < margin - 0.001 * millimeter)
+        return false;
+    if (hasInner && evDistance(context, { "side0" : body, "side1" : innerEdges }).distance < holeMargin - 0.001 * millimeter)
+        return false;
+    return true;
+}
+
+// The outline as a counterclockwise convex polygon in the pattern plane (curved edges by
+// chords, which lie inside the outline), or [] when the outline isn't convex.
+function outlineHull(context is Context, edges is Query, fp is Plane) returns array
+{
+    var pts = [];
+    for (var e in evaluateQuery(context, edges))
+    {
+        var params = [0, 1];
+        if (!(evCurveDefinition(context, { "edge" : e }) is Line))
+        {
+            params = [];
+            for (var i = 0; i <= 32; i += 1)
+                params = append(params, i / 32);
+        }
+        for (var l in evEdgeTangentLines(context, { "edge" : e, "parameters" : params }))
+            pts = append(pts, worldToPlane(fp, l.origin) / meter);
+    }
+    if (size(pts) < 3)
+        return [];
+    const hull = convexHull(pts);
+    if (size(hull) < 3)
+        return [];
+    for (var p in pts)
+        if (insideBy(hull, p) > 1e-7)
+            return []; // an outline point well inside the hull: the outline is concave
+    return hull;
+}
+
+// Counterclockwise convex hull (monotone chain).
+function convexHull(points is array) returns array
+{
+    const s = sortPoints(points);
+    var lower = [];
+    for (var p in s)
+    {
+        while (size(lower) >= 2 && turn(lower[size(lower)-2], lower[size(lower)-1], p) <= 1e-14)
+            lower = subArray(lower, 0, size(lower)-1);
+        lower = append(lower, p);
+    }
+    var upper = [];
+    for (var i = size(s) - 1; i >= 0; i -= 1)
+    {
+        const p = s[i];
+        while (size(upper) >= 2 && turn(upper[size(upper)-2], upper[size(upper)-1], p) <= 1e-14)
+            upper = subArray(upper, 0, size(upper)-1);
+        upper = append(upper, p);
+    }
+    return concatenateArrays([subArray(lower, 0, size(lower)-1), subArray(upper, 0, size(upper)-1)]);
+}
+
+function turn(a is Vector, b is Vector, c is Vector) returns number
+{
+    return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+}
+
+// How far p is inside a counterclockwise convex polygon (negative = outside).
+function insideBy(poly is array, p is Vector) returns number
+{
+    var d = 1e9;
+    for (var i = 0; i < size(poly); i += 1)
+    {
+        const e = poly[(i+1)%size(poly)] - poly[i];
+        if (norm(e) < 1e-12)
+            continue;
+        d = min(d, turn(poly[i], poly[(i+1)%size(poly)], p) / norm(e));
+    }
+    return d;
+}
+
+// p clipped to the counterclockwise convex polygon `by`.
+function clipConvex(p is array, by is array) returns array
+{
+    var out = p;
+    for (var i = 0; i < size(by); i += 1)
+    {
+        const e = by[(i+1)%size(by)] - by[i];
+        if (norm(e) < 1e-12)
+            continue;
+        out = clip(out, by[i], vector(e[1], -e[0]) / norm(e));
+        if (size(out) < 3)
+            return [];
+    }
     return out;
+}
+
+// A pocket core: counterclockwise nodes; edge i runs from p[i] to p[i+1], straight when
+// arc[i] is undefined, otherwise a bite: an arc of the circle arc[i] (center, radius)
+// running clockwise round its center, the material ring of a hole.
+function plainProfile(p is array) returns map
+{
+    return { "p" : p, "arc" : makeArray(size(p)) };
+}
+
+// The convex core p minus round disks (hole rings grown by the corner radius). Returns
+// profiles (the pieces left), island (a disk sits wholly inside: its ring would float in
+// the pocket), complex (two disks overlap inside p: left to the CAD masks).
+function biteProfiles(p is array, disks is array) returns map
+{
+    const n = size(p);
+    var hit = [];
+    for (var d in disks)
+    {
+        const gap = distanceToConvex(p, d.center);
+        if (gap < d.radius)
+        {
+            // A bite shallower than 0.05 mm would leave sliver arcs: cut it 0.05 mm deep
+            // instead (more clearance, never less).
+            hit = append(hit, { "center" : d.center, "radius" : max(d.radius, gap + 5e-5) });
+        }
+    }
+    if (size(hit) == 0)
+        return { "profiles" : [plainProfile(p)], "island" : false, "complex" : false };
+    for (var i = 0; i < size(hit); i += 1)
+        for (var j = i + 1; j < size(hit); j += 1)
+            if (norm(hit[i].center - hit[j].center) < hit[i].radius + hit[j].radius)
+                return { "profiles" : [], "island" : false, "complex" : true };
+    // Where the outline crosses each circle, in order round the outline.
+    var events = [];
+    for (var k = 0; k < n; k += 1)
+    {
+        const a = p[k];
+        const dir = p[(k+1)%n] - a;
+        const L2 = dot(dir, dir);
+        if (L2 < 1e-20)
+            continue;
+        for (var di = 0; di < size(hit); di += 1)
+        {
+            const c = hit[di].center;
+            const B = dot(dir, a - c);
+            const C = dot(a - c, a - c) - hit[di].radius^2;
+            const disc = B*B - L2*C;
+            if (disc <= 0)
+                continue;
+            const s1 = (-B - sqrt(disc)) / L2;
+            const s2 = (-B + sqrt(disc)) / L2;
+            if (s2 - s1 < 1e-9)
+                continue;
+            if (s1 >= 0 && s1 < 1)
+                events = append(events, { "pos" : k + s1, "point" : a + s1 * dir, "disk" : di, "enter" : true });
+            if (s2 >= 0 && s2 < 1)
+                events = append(events, { "pos" : k + s2, "point" : a + s2 * dir, "disk" : di, "enter" : false });
+        }
+    }
+    // A disk that crosses nothing either holds all of p or floats inside it.
+    for (var di = 0; di < size(hit); di += 1)
+    {
+        var crosses = false;
+        for (var ev in events)
+            if (ev.disk == di)
+                crosses = true;
+        if (crosses)
+            continue;
+        if (insideConvex(p, hit[di].center))
+            return { "profiles" : [], "island" : true, "complex" : false };
+        return { "profiles" : [], "island" : false, "complex" : false }; // p is inside the ring
+    }
+    events = sortEvents(events);
+    const m = size(events);
+    // Each disk's events must alternate enter / exit round the outline.
+    for (var di = 0; di < size(hit); di += 1)
+    {
+        var mine = [];
+        for (var e = 0; e < m; e += 1)
+            if (events[e].disk == di)
+                mine = append(mine, e);
+        if (size(mine) % 2 != 0)
+            return { "profiles" : [], "island" : false, "complex" : true };
+        for (var q = 0; q < size(mine); q += 1)
+            if (events[mine[q]].enter == events[mine[(q+1)%size(mine)]].enter)
+                return { "profiles" : [], "island" : false, "complex" : true };
+    }
+    var used = makeArray(m, false);
+    var profiles = [];
+    for (var s = 0; s < m; s += 1)
+    {
+        if (events[s].enter || used[s])
+            continue;
+        var nodes = [];
+        var arcs = [];
+        var cur = s;
+        var guard = 0;
+        while (true)
+        {
+            used[cur] = true;
+            guard += 1;
+            if (guard > m + 1)
+                return { "profiles" : [], "island" : false, "complex" : true };
+            // Leaving a disk: walk the outline to the next crossing, which enters one.
+            nodes = append(nodes, events[cur].point);
+            arcs = append(arcs, undefined);
+            const nxt = (cur + 1) % m;
+            if (!events[nxt].enter)
+                return { "profiles" : [], "island" : false, "complex" : true };
+            var from = events[cur].pos;
+            var to = events[nxt].pos;
+            if (to <= from)
+                to += n;
+            for (var v = floor(from) + 1; v < to; v += 1)
+                if (v > from + 1e-12 && v < to - 1e-12)
+                {
+                    nodes = append(nodes, p[v % n]);
+                    arcs = append(arcs, undefined);
+                }
+            // Then round the disk, clockwise, back to where the outline left it.
+            nodes = append(nodes, events[nxt].point);
+            arcs = append(arcs, hit[events[nxt].disk]);
+            var back = -1;
+            for (var q = 1; q <= m; q += 1)
+            {
+                const e = (nxt - q + m) % m;
+                if (events[e].disk == events[nxt].disk)
+                {
+                    back = e;
+                    break;
+                }
+            }
+            if (back < 0 || events[back].enter)
+                return { "profiles" : [], "island" : false, "complex" : true };
+            if (back == s)
+                break;
+            if (used[back])
+                return { "profiles" : [], "island" : false, "complex" : true };
+            cur = back;
+        }
+        profiles = append(profiles, { "p" : nodes, "arc" : arcs });
+    }
+    return { "profiles" : profiles, "island" : false, "complex" : false };
+}
+
+function sortEvents(events is array) returns array
+{
+    var out = [];
+    for (var ev in events)
+    {
+        var next = [];
+        var inserted = false;
+        for (var q in out)
+        {
+            if (!inserted && ev.pos < q.pos)
+            {
+                next = append(next, ev);
+                inserted = true;
+            }
+            next = append(next, q);
+        }
+        if (!inserted)
+            next = append(next, ev);
+        out = next;
+    }
+    return out;
+}
+
+// Distance from c to a counterclockwise convex polygon (0 inside).
+function distanceToConvex(p is array, c is Vector) returns number
+{
+    if (insideConvex(p, c))
+        return 0;
+    var d = 1e9;
+    for (var i = 0; i < size(p); i += 1)
+    {
+        const a = p[i];
+        const ab = p[(i+1)%size(p)] - a;
+        const L2 = dot(ab, ab);
+        var s = 0;
+        if (L2 > 1e-24)
+            s = min(1, max(0, dot(c - a, ab) / L2));
+        d = min(d, norm(c - (a + s * ab)));
+    }
+    return d;
+}
+
+// Clockwise sweep of a bite from a to b round its center (radians).
+function biteSweep(a is Vector, b is Vector, c is Vector) returns number
+{
+    return ccwAngle(atan2(b[1]-c[1], b[0]-c[0]) / radian, atan2(a[1]-c[1], a[0]-c[0]) / radian);
+}
+
+function profileArea(pr is map) returns number
+{
+    var a = area(pr.p);
+    const n = size(pr.p);
+    for (var i = 0; i < n; i += 1)
+        if (pr.arc[i] != undefined)
+        {
+            const th = biteSweep(pr.p[i], pr.p[(i+1)%n], pr.arc[i].center);
+            a -= pr.arc[i].radius^2 / 2 * (th - sin(th * radian));
+        }
+    return a;
+}
+
+function profilePerimeter(pr is map) returns number
+{
+    var l = 0;
+    const n = size(pr.p);
+    for (var i = 0; i < n; i += 1)
+    {
+        if (pr.arc[i] != undefined)
+            l += pr.arc[i].radius * biteSweep(pr.p[i], pr.p[(i+1)%n], pr.arc[i].center);
+        else
+            l += norm(pr.p[(i+1)%n] - pr.p[i]);
+    }
+    return l;
+}
+
+// The core grown by the corner radius: straight edges move out, bites shrink by it (to
+// exactly the hole ring), and every corner becomes an arc of the corner radius.
+function drawProfile(sk, prefix is string, pr is map, radius is number)
+{
+    const p = pr.p;
+    const n = size(p);
+    var startN = [];
+    var endN = [];
+    for (var i = 0; i < n; i += 1)
+    {
+        const b = p[(i+1)%n];
+        if (pr.arc[i] == undefined)
+        {
+            const e = b - p[i];
+            const nn = vector(e[1], -e[0]) / norm(e);
+            startN = append(startN, nn);
+            endN = append(endN, nn);
+        }
+        else
+        {
+            const c = pr.arc[i].center;
+            startN = append(startN, normalize(c - p[i]));
+            endN = append(endN, normalize(c - b));
+        }
+    }
+    for (var i = 0; i < n; i += 1)
+    {
+        const b = p[(i+1)%n];
+        if (pr.arc[i] == undefined)
+            skLineSegment(sk, prefix ~ "l" ~ i, {
+                        "start" : (p[i] + radius*startN[i])*meter, "end" : (b + radius*endN[i])*meter });
+        else
+        {
+            const c = pr.arc[i].center;
+            const rr = pr.arc[i].radius;
+            const a0 = atan2(p[i][1]-c[1], p[i][0]-c[0]) / radian;
+            const th = biteSweep(p[i], b, c);
+            const mdir = vector(cos((a0 - th/2) * radian), sin((a0 - th/2) * radian));
+            skArc(sk, prefix ~ "b" ~ i, {
+                        "start" : (p[i] + radius*startN[i])*meter,
+                        "mid" : (c + (rr - radius)*mdir)*meter,
+                        "end" : (b + radius*endN[i])*meter });
+        }
+        const n0 = endN[i];
+        const n1 = startN[(i+1)%n];
+        if (radius > 0 && cornerHasAngle(n0, n1))
+            skArc(sk, prefix ~ "a" ~ i, {
+                        "start" : (b + radius*n0)*meter,
+                        "mid" : (b + radius*normalize(n0+n1))*meter,
+                        "end" : (b + radius*n1)*meter });
+    }
+}
+
+// Every corner turns left (the core is convex apart from its bites).
+function profileCornersConvex(pr is map) returns boolean
+{
+    const n = size(pr.p);
+    for (var i = 0; i < n; i += 1)
+    {
+        const b = pr.p[(i+1)%n];
+        var n0;
+        var n1;
+        if (pr.arc[i] == undefined)
+        {
+            const e = b - pr.p[i];
+            n0 = vector(e[1], -e[0]) / norm(e);
+        }
+        else
+            n0 = normalize(pr.arc[i].center - b);
+        const j = (i+1)%n;
+        if (pr.arc[j] == undefined)
+        {
+            const e = pr.p[(j+1)%n] - b;
+            n1 = vector(e[1], -e[0]) / norm(e);
+        }
+        else
+            n1 = normalize(pr.arc[j].center - b);
+        if (n0[0]*n1[1] - n0[1]*n1[0] < -1e-9)
+            return false;
+    }
+    return true;
+}
+
+// Pieces of one core split by a ring: once each grows by the corner radius, two pieces
+// must still be a rib apart, or they'd meet over the ring. Keeps the larger ones. The
+// node polygons hold their pieces (bites only cut inward), so their distance is a safe
+// lower bound.
+function spacedPieces(profiles is array, minGap is number) returns array
+{
+    var pending = profiles;
+    var kept = [];
+    while (size(pending) > 0)
+    {
+        var best = 0;
+        for (var i = 1; i < size(pending); i += 1)
+            if (profileArea(pending[i]) > profileArea(pending[best]))
+                best = i;
+        var ok = true;
+        for (var k in kept)
+            if (polygonGap(k.p, pending[best].p) < minGap)
+                ok = false;
+        if (ok)
+            kept = append(kept, pending[best]);
+        var rest = [];
+        for (var i = 0; i < size(pending); i += 1)
+            if (i != best)
+                rest = append(rest, pending[i]);
+        pending = rest;
+    }
+    return kept;
+}
+
+function polygonGap(a is array, b is array) returns number
+{
+    var d = 1e9;
+    for (var i = 0; i < size(a); i += 1)
+        for (var j = 0; j < size(b); j += 1)
+            d = min(d, segmentGap(a[i], a[(i+1)%size(a)], b[j], b[(j+1)%size(b)]));
+    return d;
+}
+
+function segmentGap(a is Vector, b is Vector, c is Vector, d is Vector) returns number
+{
+    // Crossing segments touch.
+    const d1 = turn(c, d, a);
+    const d2 = turn(c, d, b);
+    const d3 = turn(a, b, c);
+    const d4 = turn(a, b, d);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)))
+        return 0;
+    return min(min(pointSegment(a, c, d), pointSegment(b, c, d)), min(pointSegment(c, a, b), pointSegment(d, a, b)));
+}
+
+function pointSegment(p is Vector, a is Vector, b is Vector) returns number
+{
+    const ab = b - a;
+    const L2 = dot(ab, ab);
+    var s = 0;
+    if (L2 > 1e-24)
+        s = min(1, max(0, dot(p - a, ab) / L2));
+    return norm(p - (a + s * ab));
 }
 
 // Struts into screw holes: k seeds evenly round each hole at the same distance R,
