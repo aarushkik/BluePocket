@@ -52,7 +52,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         }
         annotation { "Name" : "Wrap pockets around other holes", "Default" : true }
         definition.splitAtHoles is boolean;
-        annotation { "Name" : "Symmetry", "Default" : PlateSymmetry.OFF }
+        annotation { "Name" : "Symmetry", "Default" : PlateSymmetry.AUTO }
         definition.symmetry is PlateSymmetry;
         annotation { "Name" : "Auto-align to longest straight edge", "Default" : true }
         definition.autoAlign is boolean;
@@ -157,12 +157,14 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         for (var f in maskSides)
             if (evDistance(context, { "side0" : f, "side1" : outerEdges }).distance > 1e-8 * meter)
                 holeSides = append(holeSides, f);
+        // Close holes (rivet rows): the plate between their rings is bridged, so pockets run
+        // straight past the row instead of in and out of every gap.
+        const bridgeGap = max(2 * definition.radius, definition.rib);
+        const bridges = holeBridges(context, id + "bridges", fp, direction, depth, faceLoopInfo.holes,
+                definition.holeMargin, definition.holeMargin, bridgeGap);
         if (size(holeSides) > 0)
         {
-            const holeOK = try silent(offsetMask(context, id + "insetMask", {
-                            "moveFaces" : qUnion(holeSides),
-                            "offsetDistance" : -definition.holeMargin, "reFillet" : false
-                        }));
+            const holeOK = try silent(cutHoleRings(context, id + "insetMask", mask, holeSides, fp.normal, definition.holeMargin, bridges));
             if (holeOK != true || size(evaluateQuery(context, mask)) == 0)
                 throw regenError("Growing the holes by the ring width failed. Holes may be closer together than twice the ring. Reduce Ring around holes.", ["holeMargin", "face"]);
         }
@@ -342,7 +344,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                     // every corner rounded. Trimming the finished pocket would leave sharp
                     // corners, and shrinking it to round them fails near notches.
                     if (fitsInside(context, region, definition.face, outerEdges, innerEdges, hasInner,
-                            definition.margin, definition.holeMargin))
+                            definition.margin, definition.holeMargin, bridges))
                     {
                         pocketRegions = append(pocketRegions, region);
                         drawn += 1;
@@ -361,6 +363,8 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
                 }
             }
         }
+        if (size(evaluateQuery(context, bridges)) > 0)
+            opDeleteBodies(context, id + "dropBridges", { "entities" : bridges });
         if (drawn + coreDrawn == 0)
             throw regenError("No pockets fit these settings. Increase cell spacing or reduce the corner radius.", ["cellSize", "radius"]);
         var regionCount = 0;
@@ -402,7 +406,7 @@ export const naturalVoronoi = defineFeature(function(context is Context, id is I
         {
             const beforeFit = qUnion(evaluateQuery(context, qEverything(EntityType.BODY)));
             const fit = try silent(borderFittedPockets(context, id + "fit", definition, qUnion(coreRegions), coreDrawn,
-                        direction, depth, fp.normal, outerEdges, hasInner));
+                        direction, depth, fp, outerEdges, hasInner, loops, bridgeGap));
             if (fit == undefined)
             {
                 // Never cut with half-built border pockets: leave the plate solid there.
@@ -714,6 +718,79 @@ function hasInnerLoop(context is Context, body is Query, normal is Vector) retur
     return count != size(edgeList);
 }
 
+// Grows the holes of a mask body by `distance`: removes a slab behind every hole wall and a
+// pin at every corner (the holes' Minkowski sum with a disk). Rings of close holes, such as
+// rivet rows, just merge. Offsetting the hole walls instead collapses the whole mask there.
+function cutHoleRings(context is Context, id is Id, mask is Query, holeSides is array, normal is Vector, distance is ValueWithUnits,
+        bridges is Query) returns boolean
+{
+    var parts = [];
+    for (var i = 0; i < size(holeSides); i += 1)
+    {
+        // A hole wall faces into the hole: thicken away from it, into the material.
+        opThicken(context, id + ("slab" ~ i), { "entities" : holeSides[i], "thickness1" : 0 * meter, "thickness2" : distance });
+        parts = append(parts, qCreatedBy(id + ("slab" ~ i), EntityType.BODY));
+    }
+    var pins = 0;
+    for (var e in evaluateQuery(context, qAdjacent(qUnion(holeSides), AdjacencyType.EDGE, EntityType.EDGE)))
+    {
+        const curve = evCurveDefinition(context, { "edge" : e });
+        if (curve is Line && abs(dot(curve.direction, normal)) > 0.999999 && isSharpCorner(context, e))
+        {
+            const ends = evEdgeTangentLines(context, { "edge" : e, "parameters" : [0, 1] });
+            fCylinder(context, id + ("pin" ~ pins), { "bottomCenter" : ends[0].origin, "topCenter" : ends[1].origin, "radius" : distance });
+            parts = append(parts, qCreatedBy(id + ("pin" ~ pins), EntityType.BODY));
+            pins += 1;
+        }
+    }
+    opBoolean(context, id + "cut", { "targets" : mask, "tools" : qUnion(parts),
+                "operationType" : BooleanOperationType.SUBTRACTION, "keepTools" : false });
+    if (size(evaluateQuery(context, bridges)) > 0)
+        opBoolean(context, id + "cutBridges", { "targets" : mask, "tools" : bridges,
+                    "operationType" : BooleanOperationType.SUBTRACTION, "keepTools" : true });
+    return true;
+}
+
+// For each pair of round holes whose rings (hole + ringWidth) are less than maxGap apart,
+// a block joining the two holes grown by `grow`: the straight band between them. Returns
+// the block solids (nothing when no pair is that close).
+function holeBridges(context is Context, id is Id, fp is Plane, direction is Vector, depth is ValueWithUnits,
+        loops is array, grow is ValueWithUnits, ringWidth is ValueWithUnits, maxGap is ValueWithUnits) returns Query
+{
+    const g = grow / meter;
+    var n = 0;
+    for (var i = 0; i < size(loops); i += 1)
+        for (var j = i + 1; j < size(loops); j += 1)
+        {
+            const a = loops[i];
+            const b = loops[j];
+            if (a.circle != true || b.circle != true)
+                continue;
+            const d = norm(b.center - a.center);
+            if (d < 1e-9 || d - a.radius - b.radius - 2 * ringWidth / meter >= maxGap / meter)
+                continue;
+            const u = (b.center - a.center) / d;
+            const v = vector(-u[1], u[0]);
+            const pts = [a.center + v * (a.radius + g), b.center + v * (b.radius + g),
+                         b.center - v * (b.radius + g), a.center - v * (a.radius + g)];
+            const sketchId = id + ("sketch" ~ n);
+            var sk = newSketchOnPlane(context, sketchId, { "sketchPlane" : fp });
+            for (var k = 0; k < 4; k += 1)
+                skLineSegment(sk, "l" ~ k, { "start" : pts[k] * meter, "end" : pts[(k + 1) % 4] * meter });
+            skSolve(sk);
+            opExtrude(context, id + ("block" ~ n), { "entities" : qSketchRegion(sketchId), "direction" : direction,
+                        "endBound" : BoundingType.BLIND, "endDepth" : depth });
+            opDeleteBodies(context, id + ("dropSketch" ~ n), { "entities" : qCreatedBy(sketchId, EntityType.BODY) });
+            n += 1;
+        }
+    if (n == 0)
+        return qNothing();
+    var blocks = [];
+    for (var k = 0; k < n; k += 1)
+        blocks = append(blocks, qCreatedBy(id + ("block" ~ k), EntityType.BODY));
+    return qUnion(blocks);
+}
+
 function offsetMask(context is Context, id is Id, args is map) returns boolean
 {
     opOffsetFace(context, id, args);
@@ -775,9 +852,12 @@ function sharpCornerCount(context is Context, body is Query, normal is Vector) r
 // The rounded pocket lies on the plate face, clear of the outline by the margin and of
 // every hole or slot by the ring.
 function fitsInside(context is Context, region is Query, face is Query, outerEdges is Query, innerEdges is Query,
-        hasInner is boolean, margin is ValueWithUnits, holeMargin is ValueWithUnits) returns boolean
+        hasInner is boolean, margin is ValueWithUnits, holeMargin is ValueWithUnits, bridges is Query) returns boolean
 {
     if (evDistance(context, { "side0" : region, "side1" : face }).distance > 1e-9 * meter)
+        return false;
+    if (size(evaluateQuery(context, bridges)) > 0 &&
+        evDistance(context, { "side0" : region, "side1" : bridges }).distance < 1e-9 * meter)
         return false;
     return clearOfBoundary(context, region, outerEdges, innerEdges, hasInner, margin, holeMargin);
 }
@@ -788,8 +868,10 @@ function fitsInside(context is Context, region is Query, face is Query, outerEdg
 // shrinking does, so each corner gets the full radius. Returns how many pieces failed
 // (deleted; the plate stays solid there).
 function borderFittedPockets(context is Context, id is Id, definition is map, regions is Query, count is number,
-        direction is Vector, depth is ValueWithUnits, normal is Vector, outerEdges is Query, hasInner is boolean) returns number
+        direction is Vector, depth is ValueWithUnits, fp is Plane, outerEdges is Query, hasInner is boolean, loops is array,
+        bridgeGap is ValueWithUnits) returns number
 {
+    const normal = fp.normal;
     if (size(evaluateQuery(context, regions)) != count)
         throw regenError("Border pocket region tracking mismatch. No cuts were made.");
     const before = qUnion(evaluateQuery(context, qEverything(EntityType.BODY)));
@@ -809,8 +891,14 @@ function borderFittedPockets(context is Context, id is Id, definition is map, re
             if (evDistance(context, { "side0" : f, "side1" : outerEdges }).distance > 1e-8 * meter)
                 holeSides = append(holeSides, f);
         if (size(holeSides) > 0)
-            opOffsetFace(context, id + "growHoles", { "moveFaces" : qUnion(holeSides),
-                        "offsetDistance" : -(definition.holeMargin + definition.radius + clear), "reFillet" : false });
+        {
+            const grown = definition.holeMargin + definition.radius + clear;
+            const bridges = holeBridges(context, id + "bridges", fp, direction, depth, loops, grown, definition.holeMargin, bridgeGap);
+            cutHoleRings(context, id + "growHoles", holeMask, holeSides, normal, grown, qNothing());
+            if (size(evaluateQuery(context, bridges)) > 0)
+                opBoolean(context, id + "cutBridges", { "targets" : holeMask, "tools" : bridges,
+                            "operationType" : BooleanOperationType.SUBTRACTION, "keepTools" : false });
+        }
     }
     // Border mask: the outline (holes filled) inset by margin + radius.
     opExtrude(context, id + "outerMask", { "entities" : definition.face, "direction" : direction,
@@ -1891,8 +1979,10 @@ function anchorHoles(loops is array, lo is Vector, hi is Vector, spacing is numb
 }
 
 // Seeds ON a mirror axis (onXAxis: the vertical middle line, else the horizontal one),
-// one per cell length, each in its own stretch of the axis, as far as possible from the
-// seeds already placed and never among a hole's struts.
+// about 1.6 cells apart, never among a hole's struts. Between each two of them sits a fixed
+// mirrored pair whose cells meet on the axis in a short rib. Without it, two axis cells
+// side by side share a straight rib across the axis (box shapes), and two pairs meeting on
+// the axis make four ribs cross in an X.
 function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number, onXAxis is boolean, otherMirror is boolean,
         existing is array, holes is array) returns array
 {
@@ -1900,19 +1990,23 @@ function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number
     const axis = onXAxis ? 1 : 0;   // the coordinate that varies along the axis
     const t0 = otherMirror ? mid[axis] : lo[axis];
     const t1 = hi[axis];
-    const n = max(1, floor((t1 - t0) / spacing));
+    const n = max(1, round((t1 - t0) / (1.6 * spacing)));
     const kind = onXAxis ? "x" : "y";
+    const sxv = onXAxis ? true : otherMirror;
+    const syv = onXAxis ? otherMirror : true;
     var state = (seed * 7919 + 97) % (2^31 - 1);
     var placed = existing;
     var out = [];
+    var ts = [];
     for (var k = 0; k < n; k += 1)
     {
         var best = [];
+        var bestT = 0;
         var bestScore = -1;
         for (var trial = 0; trial < 12; trial += 1)
         {
             state = (state * 48271) % (2^31 - 1);
-            const t = t0 + (t1 - t0) * (k + 0.2 + 0.6 * state / (2^31 - 1)) / n;
+            const t = t0 + (t1 - t0) * (k + 0.3 + 0.4 * state / (2^31 - 1)) / n;
             const p = onXAxis ? vector(mid[0], t) : vector(t, mid[1]);
             if (nearAnchoredHole(p, holes))
                 continue;
@@ -1925,12 +2019,25 @@ function axisSeeds(lo is Vector, hi is Vector, spacing is number, seed is number
             {
                 bestScore = score;
                 best = candidates;
+                bestT = t;
             }
         }
         if (size(best) == 0)
             continue;
         out = append(out, { "points" : best, "kind" : kind });
         placed = concatenateArrays([placed, best]);
+        ts = append(ts, bestT);
+    }
+    for (var k = 0; k + 1 < size(ts); k += 1)
+    {
+        // Nearer the axis than half the gap, so the pair, not the axis cells, owns the middle.
+        const w = min(0.45 * spacing, 0.35 * (ts[k + 1] - ts[k]));
+        const tm = (ts[k] + ts[k + 1]) / 2;
+        const q = onXAxis ? vector(mid[0] + w, tm) : vector(tm, mid[1] + w);
+        if (nearAnchoredHole(q, holes))
+            continue;
+        const kq = kindOf(q, lo, hi, sxv, syv);
+        out = append(out, { "points" : orbitOf(q, kq, lo, hi, sxv, syv), "kind" : kq, "fixed" : true });
     }
     return out;
 }
