@@ -2824,7 +2824,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 y = abs(y - plate.my) < 0.3 * least ? plate.my : plate.my + abs(y - plate.my);
             // (The walls and pockets near the cell are only those near its mirror image if it is one.)
             const same = abs(x - q[0]) + abs(y - q[1]) < 0.7 * least;
-            const r = same ? bpFreeRoom(plate, walls, near, o, x, y, even) : -1e9;
+            const r = same ? bpFreeRoom(plate, walls, near, o, x, y, even, room[1]) : -1e9;
             if (r <= room[1] || bpGap2(starts, x, y) < 0.01 * o.size * o.size || bpTurns(plate.solid, x, y) != 1)
                 continue;
             if (r > room[0])
@@ -2845,7 +2845,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
     var spots = [];
     for (var q in starts)
     {
-        const spot = bpClimb(plate, cut, o, q[0], q[1], even);
+        const spot = bpClimb(plate, cut, o, q[0], q[1], even, least);
         if (spot[2] >= least && bpGap2(spots, spot[0], spot[1]) > 0.02 * least * least)
             spots = append(spots, spot);
     }
@@ -2905,7 +2905,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
             for (var f in fresh)
                 hit = hit || !bpApart(f.bounds, zone, 0);
             if (hit)
-                spot = bpClimb(plate, cut, o, spot[0], spot[1], even);
+                spot = bpClimb(plate, cut, o, spot[0], spot[1], even, least);
             if (spot[2] >= least && (!hit || bpGap2(next, spot[0], spot[1]) > 0.02 * least * least))
                 next = append(next, spot);
         }
@@ -3031,7 +3031,7 @@ function bpNearby(things is array, at is array, reach is number, gap is number) 
 }
 
 // Moves a circle uphill from (x, y) to where it can be largest, clear of everything: [x, y, radius].
-function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is number, most is number) returns array
+function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is number, most is number, least is number) returns array
 {
     const reach = 0.6 * o.size;
     const around = [x0 - reach - most, y0 - reach - most, x0 + reach + most, y0 + reach + most];
@@ -3047,7 +3047,7 @@ function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is numbe
     const onY = plate.sy && y0 == plate.my;
     var x = x0;
     var y = y0;
-    var r = bpFreeRoom(plate, walls, near, o, x, y, most);
+    var r = bpFreeRoom(plate, walls, near, o, x, y, most, -1e9);
     if (r < -1.5 * o.rib)
         return [x, y, r]; // well inside a pocket or a hole
     var step = o.size / 8;
@@ -3063,7 +3063,7 @@ function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is numbe
             const py = onY ? y : y + d[1] * step;
             if (abs(px - x0) > reach || abs(py - y0) > reach)
                 continue;
-            const room = bpFreeRoom(plate, walls, near, o, px, py, most);
+            const room = bpFreeRoom(plate, walls, near, o, px, py, most, br);
             if (room > br && bpTurns(plate.solid, px, py) == 1)
             {
                 br = room;
@@ -3072,7 +3072,11 @@ function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is numbe
             }
         }
         if (bx == x && by == y)
+        {
             step = step / 2;
+            if (r + 6 * step < least)
+                break; // it will never get there
+        }
         else
             r = br;
         x = bx;
@@ -3089,8 +3093,8 @@ function bpWithin(curves is array, x is number, y is number) returns boolean
 }
 
 // The largest circle at (x, y) clear of the walls, the pockets and its own mirror images.
-// Negative inside a pocket or closer to something than allowed.
-function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is number, y is number, most is number) returns number
+// Negative inside a pocket or closer to something than allowed. Stops looking once it is no more than `enough`.
+function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is number, y is number, most is number, enough is number) returns number
 {
     var r = most;
     if (plate.sx && x != plate.mx)
@@ -3101,7 +3105,11 @@ function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is n
     {
         const e = max(r, 0);
         if (x > w.bounds[0] - e && x < w.bounds[2] + e && y > w.bounds[1] - e && y < w.bounds[3] + e)
+        {
             r = min(r, bpDist(w.c, x, y) - w.d + o.radius);
+            if (r <= enough)
+                return r;
+        }
     }
     for (var p in cut)
     {
@@ -3114,6 +3122,8 @@ function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is n
         if (x > p.bounds[0] && x < p.bounds[2] && y > p.bounds[1] && y < p.bounds[3] && bpWithin(p.curves, x, y))
             d = -d;
         r = min(r, d - o.rib);
+        if (r <= enough)
+            return r;
     }
     return r;
 }
