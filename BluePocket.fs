@@ -84,24 +84,24 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             }
             if (definition.pattern != PocketPattern.FRAME)
             {
-                annotation { "Name" : "Connect holes to each other", "Default" : false }
+                annotation { "Name" : "Connect holes", "Default" : false, "Description" : "Adds straight struts from hole to hole." }
                 definition.connect is boolean;
             }
             if (definition.pattern == PocketPattern.FRAME || definition.connect)
             {
-                annotation { "Name" : "Longest hole-to-hole strut", "Description" : "0 means no limit." }
+                annotation { "Name" : "Longest strut", "Description" : "Holes farther apart than this are not connected. 0 means no limit." }
                 isLength(definition.connectMax, { (millimeter) : [0, 0, 5000], (inch) : 0 } as LengthBoundSpec);
             }
-            annotation { "Name" : "My own struts (sketch lines and arcs)", "Filter" : EntityType.EDGE && ConstructionObject.NO }
+            annotation { "Name" : "My struts (sketch lines)", "Description" : "Sketch lines or arcs to turn into struts.", "Filter" : EntityType.EDGE && ConstructionObject.NO }
             definition.drawn is Query;
-            annotation { "Name" : "Different width for these struts", "Default" : false }
+            annotation { "Name" : "Set their width", "Default" : false }
             definition.ownWidth is boolean;
             if (definition.ownWidth)
             {
-                annotation { "Name" : "Width of these struts" }
+                annotation { "Name" : "Their width" }
                 isLength(definition.strut, { (millimeter) : [0.5, 5, 200], (inch) : 0.2 } as LengthBoundSpec);
             }
-            annotation { "Name" : "Keep solid (sketch regions)", "Filter" : EntityType.FACE && GeometryType.PLANE }
+            annotation { "Name" : "Keep solid (sketch areas)", "Description" : "Sketch areas where nothing is cut.", "Filter" : EntityType.FACE && GeometryType.PLANE }
             definition.keep is Query;
         }
 
@@ -123,12 +123,12 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             {
                 annotation { "Name" : "Number of spokes", "Description" : "0 picks a number that fits the pocket size." }
                 isInteger(definition.spokes, { (unitless) : [0, 0, 60] } as IntegerBoundSpec);
-                annotation { "Name" : "Center (point or round edge)", "Filter" : EntityType.VERTEX || (EntityType.EDGE && GeometryType.CIRCLE), "MaxNumberOfPicks" : 1 }
+                annotation { "Name" : "Center (point or circle)", "Filter" : EntityType.VERTEX || (EntityType.EDGE && GeometryType.CIRCLE), "MaxNumberOfPicks" : 1 }
                 definition.center is Query;
             }
             annotation { "Name" : "Symmetry", "Default" : PocketSymmetry.AUTO, "UIHint" : UIHint.SHOW_LABEL }
             definition.symmetry is PocketSymmetry;
-            annotation { "Name" : "Line up with the longest edge", "Default" : true }
+            annotation { "Name" : "Follow longest edge", "Default" : true }
             definition.align is boolean;
             annotation { "Name" : "Rotate pattern" }
             isAngle(definition.angle, { (degree) : [-180, 0, 180] } as AngleBoundSpec);
@@ -2445,13 +2445,17 @@ function bpCells(plate is map, o is map, layout is number) returns array
     if (o.pattern == "SPOKES")
         return bpSpokeCells(plate, o, layout);
     if (o.pattern == "FRAME")
-    {
-        const b = plate.bounds;
-        const e = o.rib + o.radius + 1;
-        return bpPlace([], plate, [[b[0] - e, b[1] - e], [b[2] + e, b[1] - e], [b[2] + e, b[3] + e], [b[0] - e, b[3] + e]],
-            [], plate.mx, plate.my);
-    }
+        return bpWholeCell(plate, o);
     return bpGridCells(plate, o, layout);
+}
+
+// One cell over the whole plate.
+function bpWholeCell(plate is map, o is map) returns array
+{
+    const b = plate.bounds;
+    const e = o.rib + o.radius + 1;
+    return bpPlace([], plate, [[b[0] - e, b[1] - e], [b[2] + e, b[1] - e], [b[2] + e, b[3] + e], [b[0] - e, b[3] + e]],
+        [], plate.mx, plate.my);
 }
 
 // Round holes. In the open each sits in the middle of its cell; next to an edge or a hole it slides
@@ -2576,6 +2580,23 @@ function bpAdapt(cells is array, plate is map, o is map) returns array
         return items;
     // A pocket smaller than `weak` is worth giving up for larger ones beside it.
     const full = (o.pattern == "CIRCLE" ? 0.78 : 0.9) * (o.size - o.rib) * (o.size - o.rib);
+    var any = false;
+    for (var item in items)
+        any = any || item.area > 0;
+    if (!any && o.pattern != "CIRCLE")
+    {
+        // Too small a plate for any cell of the pattern: open it up as one, if that stays pocket sized.
+        for (var cell in bpWholeCell(plate, o))
+        {
+            const made = bpMake(cell, plate, o);
+            var most = 0;
+            for (var p in made.pockets)
+                most = max(most, p.area);
+            if (most > 0 && most < 2 * full && made.failed == 0)
+                return [made];
+        }
+        return items;
+    }
     if (o.pattern == "TRIANGLE" || o.pattern == "SPOKES")
         return bpJoinCells(items, plate, o, full);
     return bpSpreadCells(items, plate, o, full);
