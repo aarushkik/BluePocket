@@ -832,13 +832,14 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
             var p = [];
             for (var k = 0; k < size(q.ids); k += 1)
             {
-                p = append(p, q.p[k]);
-                if (!open[i][k])
-                    continue;
-                for (var j in [k, (k + 1) % size(q.ids)])
+                const c = q.p[k];
+                const before = open[i][(k + size(q.ids) - 1) % size(q.ids)];
+                const after = open[i][k];
+                if (!before)
+                    p = append(p, c);
+                if (before || after)
                 {
-                    const c = q.p[j];
-                    var d = pull[q.ids[j]];
+                    var d = pull[q.ids[k]];
                     if (plate.sx && c[0] == plate.mx)
                         d = [0, d[1]];
                     if (plate.sy && c[1] == plate.my)
@@ -846,10 +847,12 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
                     const len = max(1e-9, sqrt(d[0] * d[0] + d[1] * d[1]));
                     p = append(p, [c[0] - reach * d[0] / len, c[1] - reach * d[1] / len]);
                 }
+                if (before && !after)
+                    p = append(p, c);
             }
             var convex = true;
             for (var k = 0; k < size(p); k += 1)
-                if (bpAngle(p, k) < -1e-6)
+                if (bpAngle(p, k) < 1e-3)
                     convex = false;
             if (convex)
             {
