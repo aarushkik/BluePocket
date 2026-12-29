@@ -1542,32 +1542,30 @@ function bpHoleStruts(plate is map, o is map) returns array
     // would only make a solid slab. A strut and its mirror images stand or fall together.
     var out = [];
     const gap = o.strut + 2 * o.radius + 0.2 * o.size;
+    var done = {};
     var last = -1;
     for (var len in bpSort(lengths))
     {
-        if (len < last + 1e-3)
+        if (len == last)
             continue;
         last = len;
-        var same = [];
-        for (var p in pairs)
-            if (p.c.len >= len - 1e-9 && p.c.len < len + 1e-3)
-                same = append(same, p);
-        var done = {};
-        for (var k = 0; k < size(same); k += 1)
+        for (var k = 0; k < size(pairs); k += 1)
         {
-            if (done[k] != undefined)
+            if (done[k] != undefined || lengths[k] != len)
                 continue;
-            const mids = bpImages(plate, (same[k].c.x0 + same[k].c.x1) / 2, (same[k].c.y0 + same[k].c.y1) / 2);
+            const mids = bpImages(plate, (pairs[k].c.x0 + pairs[k].c.x1) / 2, (pairs[k].c.y0 + pairs[k].c.y1) / 2);
             var group = [];
             var alone = true;
-            for (var m = k; m < size(same); m += 1)
+            for (var m = 0; m < size(pairs); m += 1)
             {
-                const c = same[m].c;
-                const turned = abs(abs(c.ux) - abs(same[k].c.ux)) + abs(abs(c.uy) - abs(same[k].c.uy));
-                if (done[m] != undefined || turned > 1e-3 || bpGap2(mids, (c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2) > 1e-4)
+                if (done[m] != undefined || abs(lengths[m] - len) > 0.01)
+                    continue;
+                const c = pairs[m].c;
+                const turned = abs(abs(c.ux) - abs(pairs[k].c.ux)) + abs(abs(c.uy) - abs(pairs[k].c.uy));
+                if (turned > 1e-3 || bpGap2(mids, (c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2) > 1e-4)
                     continue;
                 done[m] = true;
-                group = append(group, same[m]);
+                group = append(group, pairs[m]);
                 for (var q in out)
                     if (bpBeside(c, q, gap))
                         alone = false;
@@ -2286,6 +2284,7 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
         open = append(open, free);
     }
     var out = [];
+    var extras = [];
     for (var i = 0; i < size(polys); i += 1)
     {
         const q = polys[i];
@@ -2343,6 +2342,7 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
                 const len = max(1e-9, sqrt(v[0] * v[0] + v[1] * v[1]));
                 d = append(d, [v[0] / len, v[1] / len]);
             }
+            var choices = [];
             for (var reach in [2 * far, far, far / 2])
             {
                 if (reach <= reached)
@@ -2350,14 +2350,47 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
                 const p = [[q.p[k][0] - reached * d[0][0], q.p[k][1] - reached * d[0][1]], [q.p[k][0] - reach * d[0][0], q.p[k][1] - reach * d[0][1]],
                         [q.p[m][0] - reach * d[1][0], q.p[m][1] - reach * d[1][1]], [q.p[m][0] - reached * d[1][0], q.p[m][1] - reached * d[1][1]]];
                 if (min(min(bpAngle(p, 0), bpAngle(p, 1)), min(bpAngle(p, 2), bpAngle(p, 3))) > 1e-3)
-                {
-                    out = append(out, p);
-                    break;
-                }
+                    choices = append(choices, p);
             }
+            extras = append(extras, choices);
         }
     }
+    for (var choices in extras)
+        for (var p in choices)
+            if (bpIsFree(plate, out, p))
+            {
+                out = append(out, p);
+                break;
+            }
     return out;
+}
+
+// Does convex polygon p stay off all the others, and off the far side of the mirror lines?
+function bpIsFree(plate is map, others is array, p is array) returns boolean
+{
+    const c = bpCentroid(p);
+    for (var axis in [0, 1])
+    {
+        const mid = axis == 0 ? plate.mx : plate.my;
+        if (!(axis == 0 ? plate.sx : plate.sy) || abs(c[axis] - mid) < 1e-5)
+            continue;
+        for (var v in p)
+            if (v[axis] < mid - 1e-5)
+                return false;
+    }
+    for (var q in others)
+    {
+        var piece = p;
+        for (var k = 0; k < size(q) && size(piece) > 2; k += 1)
+        {
+            const g = q[k];
+            const h = q[(k + 1) % size(q)];
+            piece = bpClip(piece, g[0], g[1], h[1] - g[1], g[0] - h[0]);
+        }
+        if (size(piece) > 2 && bpPolyArea(piece) > 1e-3)
+            return false;
+    }
+    return true;
 }
 
 // Delaunay triangles, as counterclockwise index triples.

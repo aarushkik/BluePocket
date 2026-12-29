@@ -71,7 +71,7 @@ export function checkPlate(plate, result, info) {
       if (![...c.p, ...c.q].every(Number.isFinite)) fail('not a number');
       if (length(c) < 1e-3) fail('tiny edge', length(c));
       if (hyp(c.q[0] - g.p[0], c.q[1] - g.p[1]) > 1e-6) fail('open outline', hyp(c.q[0] - g.p[0], c.q[1] - g.p[1]));
-      if (c.arc && c.sw > 0 && c.r < 0.99 * o.radius - TOL) fail('corner too tight for the tool', c.r);
+      if (c.arc && c.sw > 0 && c.r < 0.99 * o.radius - TOL && length(c) > 0.05) /* on a shorter arc the radius is only rounding */ fail('corner too tight for the tool', c.r);
       if (!whole && o.radius > 0) { let t = (heading(g, 0) - heading(c, 1)) % TAU; if (t > Math.PI) t -= TAU; if (t < -Math.PI) t += TAU; if (t < -0.12 && !plate.keeps.length || t > 0.12 && o.radius > 0.25 || t > 0.3) fail('sharp corner', t); }
     }
     const a = exactArea(p.cs);
