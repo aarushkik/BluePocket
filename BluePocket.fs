@@ -1508,13 +1508,14 @@ function bpHoleStruts(plate is map, o is map) returns array
             nodes = append(nodes, h);
     }
     const n = size(nodes);
-    var out = [];
+    var pairs = [];
+    var lengths = [];
+    var spacing = []; // distance to the nearest other hole
     var ways = []; // directions of the struts at each hole
-    for (var q in nodes)
-        ways = append(ways, []);
     for (var i = 0; i < n; i += 1)
     {
         const a = nodes[i];
+        ways = append(ways, []);
         var nearest = 1e9;
         for (var j = 0; j < n; j += 1)
         {
@@ -1531,13 +1532,45 @@ function bpHoleStruts(plate is map, o is map) returns array
                     free = false;
             if (free)
             {
-                out = append(out, bpSeg(a.x, a.y, b.x, b.y));
-                ways[i] = append(ways[i], [b.x - a.x, b.y - a.y]);
-                ways[j] = append(ways[j], [a.x - b.x, a.y - b.y]);
+                pairs = append(pairs, { "i" : i, "j" : j, "c" : bpSeg(a.x, a.y, b.x, b.y) });
+                lengths = append(lengths, sqrt(d2));
             }
         }
-        if (o.pattern != "FRAME")
+        spacing = append(spacing, nearest);
+    }
+    // Shortest first, leaving out struts that run close beside one already there: a bundle of them
+    // would only make a solid slab. Equal lengths are judged together, which keeps mirrored plates mirrored.
+    var out = [];
+    const gap = o.strut + 2 * o.radius + 0.2 * o.size;
+    var last = -1;
+    for (var len in bpSort(lengths))
+    {
+        if (len < last + 1e-3)
             continue;
+        last = len;
+        var fresh = [];
+        for (var p in pairs)
+        {
+            if (p.c.len < len - 1e-9 || p.c.len >= len + 1e-3)
+                continue;
+            var alone = true;
+            for (var q in out)
+                if (bpBeside(p.c, q, gap))
+                    alone = false;
+            if (alone)
+                fresh = append(fresh, p);
+        }
+        for (var p in fresh)
+        {
+            out = append(out, p.c);
+            ways[p.i] = append(ways[p.i], [p.c.x1 - p.c.x0, p.c.y1 - p.c.y0]);
+            ways[p.j] = append(ways[p.j], [p.c.x0 - p.c.x1, p.c.y0 - p.c.y1]);
+        }
+    }
+    for (var i = 0; i < n && o.pattern == "FRAME"; i += 1)
+    {
+        const a = nodes[i];
+        const nearest = spacing[i];
         var best = 1e9;
         var ends = [];
         for (var c in plate.outline)
@@ -1587,6 +1620,22 @@ function bpHoleStruts(plate is map, o is map) returns array
     return out;
 }
 
+// Do two struts run in nearly the same direction, side by side, less than `gap` apart?
+function bpBeside(a is map, b is map, gap is number) returns boolean
+{
+    if (abs(a.ux * b.uy - a.uy * b.ux) > 0.35)
+        return false;
+    for (var k in [[a, b], [b, a]])
+    {
+        const m = bpAt(k[0], 0.5);
+        const e = k[1];
+        const t = (m[0] - e.x0) * e.ux + (m[1] - e.y0) * e.uy;
+        if (t > 0 && t < e.len && abs((m[1] - e.y0) * e.ux - (m[0] - e.x0) * e.uy) < gap)
+            return true;
+    }
+    return false;
+}
+
 function bpClosest(c is map, x is number, y is number) returns array
 {
     if (c.arc)
@@ -1611,7 +1660,7 @@ function bpPlace(cells is array, plate is map, poly is array, rounds is array, x
     if ((plate.sx && !onX && x < plate.mx) || (plate.sy && !onY && y < plate.my))
         return cells;
     return append(cells, { "poly" : poly, "rounds" : rounds, "x" : onX ? plate.mx : x, "y" : onY ? plate.my : y,
-                "onX" : onX, "onY" : onY });
+                "onX" : onX, "onY" : onY, "site" : [x, y], "sector" : [] });
 }
 
 // How far the n-th layout is shifted, as a part of the pattern's pitch.
@@ -1683,7 +1732,10 @@ function bpGridCells(plate is map, o is map, layout is number) returns array
                 poly = up ? [[x - stepX, y], [x + stepX, y], [x, y + stepY]] : [[x + stepX, y + stepY], [x - stepX, y + stepY], [x, y]];
                 y = y + stepY / 2;
             }
+            const before = size(cells);
             cells = bpPlace(cells, plate, poly, [], x, y);
+            if (size(cells) > before)
+                cells[before].site = bpCentroid(poly);
         }
     }
     return cells;
@@ -1706,7 +1758,7 @@ function bpSpokeCells(plate is map, o is map, layout is number) returns array
         }
     reach = reach - o.margin + o.rib / 2;
     if (hub <= 0)
-        hub = 0.35 * o.size;
+        hub = o.rib / 2;
     if (reach < hub + o.rib)
         return [];
     const rings = max(1, round((reach - hub) / o.size));
@@ -1725,20 +1777,27 @@ function bpSpokeCells(plate is map, o is map, layout is number) returns array
         const r1 = r0 + w;
         while (BP_TAU * (r0 + r1) / 2 / n > 1.7 * o.size)
             n = 2 * n;
-        const step = BP_TAU / n;
-        const far = 1.05 * r1 / bpCos(step / 2);
         for (var i = 0; i < n; i += 1)
-        {
-            const a0 = first + i * step;
-            const am = a0 + step / 2;
-            const a1 = a0 + step;
-            const poly = [c, [c[0] + far * bpCos(a0), c[1] + far * bpSin(a0)], [c[0] + far * bpCos(a1), c[1] + far * bpSin(a1)]];
-            cells = bpPlace(cells, plate, poly, [{ "x" : c[0], "y" : c[1], "r" : r0, "inside" : false },
-                        { "x" : c[0], "y" : c[1], "r" : r1, "inside" : true }],
-                c[0] + (r0 + r1) / 2 * bpCos(am), c[1] + (r0 + r1) / 2 * bpSin(am));
-        }
+            cells = bpPlaceSector(cells, plate, first + i * BP_TAU / n, BP_TAU / n, r0, r1);
     }
     return cells;
+}
+
+// The part of a ring between radius r0 and r1, from angle a0 over `step`.
+function bpPlaceSector(cells is array, plate is map, a0 is number, step is number, r0 is number, r1 is number) returns array
+{
+    const c = plate.center;
+    const far = 1.05 * r1 / bpCos(step / 2);
+    const am = a0 + step / 2;
+    const a1 = a0 + step;
+    const poly = [c, [c[0] + far * bpCos(a0), c[1] + far * bpSin(a0)], [c[0] + far * bpCos(a1), c[1] + far * bpSin(a1)]];
+    const before = size(cells);
+    var out = bpPlace(cells, plate, poly, [{ "x" : c[0], "y" : c[1], "r" : r0, "inside" : false },
+                { "x" : c[0], "y" : c[1], "r" : r1, "inside" : true }],
+        c[0] + (r0 + r1) / 2 * bpCos(am), c[1] + (r0 + r1) / 2 * bpSin(am));
+    if (size(out) > before)
+        out[before].sector = [a0, step, r0, r1];
+    return out;
 }
 
 // A point and its mirror images.
@@ -1926,7 +1985,7 @@ function bpVoronoiCells(plate is map, o is map, layout is number) returns array
     var cells = [];
     for (var p in seeds)
     {
-        const poly = bpRegion(all, p, [bounds[0] - s, bounds[1] - s, bounds[2] + s, bounds[3] + s]);
+        const poly = bpTidy(bpRegion(all, p, [bounds[0] - s, bounds[1] - s, bounds[2] + s, bounds[3] + s]));
         if (size(poly) >= 3)
             cells = bpPlace(cells, plate, poly, [], p[0], p[1]);
     }
@@ -2349,17 +2408,355 @@ function bpCells(plate is map, o is map, layout is number) returns array
     return bpGridCells(plate, o, layout);
 }
 
-// Round holes: the largest circle at the cell's center that keeps every clearance.
+// Round holes. In the open each sits in the middle of its cell; next to an edge or a hole it slides
+// and grows to use the room there is.
 function bpCirclePocket(cell is map, plate is map, o is map) returns map
 {
-    var r = o.size / 2 - o.rib / 2;
-    if (bpTurns(plate.solid, cell.x, cell.y) != 1)
-        return { "pockets" : [], "failed" : 0 };
+    const none = { "pockets" : [], "failed" : 0 };
+    const even = o.size / 2 - o.rib / 2;
+    var bounds = [1e9, 1e9, -1e9, -1e9];
+    for (var p in cell.poly)
+        bounds = [min(bounds[0], p[0]), min(bounds[1], p[1]), max(bounds[2], p[0]), max(bounds[3], p[1])];
+    if (even < 0.5 || bpApart(bounds, plate.bounds, 0))
+        return none;
+    var edges = [];
+    for (var i = 0; i < size(cell.poly); i += 1)
+    {
+        const a = cell.poly[i];
+        const b = cell.poly[(i + 1) % size(cell.poly)];
+        edges = append(edges, bpSeg(a[0], a[1], b[0], b[1]));
+    }
+    var walls = [];
     for (var w in plate.field.walls)
-        r = min(r, bpDist(w.c, cell.x, cell.y) - w.d + o.radius);
+        if (!bpApart(w.bounds, bounds, 0))
+            walls = append(walls, w);
+    var x = cell.x;
+    var y = cell.y;
+    var r = bpTurns(plate.solid, x, y) == 1 ? bpRoom(edges, walls, o, x, y, even) : 0;
+    if (r < even - 1e-6)
+    {
+        // Start from the best of a few spots, then walk uphill.
+        const most = 1.15 * even;
+        r = 0;
+        var spots = [[cell.x, cell.y]];
+        for (var p in cell.poly)
+            for (var f in [0.3, 0.6])
+                spots = append(spots, [cell.x + f * (p[0] - cell.x), cell.y + f * (p[1] - cell.y)]);
+        for (var p in spots)
+        {
+            const px = cell.onX ? cell.x : p[0];
+            const py = cell.onY ? cell.y : p[1];
+            const room = bpRoom(edges, walls, o, px, py, most);
+            if (room > r + 1e-6 && bpTurns(plate.solid, px, py) == 1)
+            {
+                r = room;
+                x = px;
+                y = py;
+            }
+        }
+        if (r <= 0)
+            return none;
+        var step = o.size / 5;
+        for (var pass = 0; pass < 60 && step > 0.02 && r < most - 1e-6; pass += 1)
+        {
+            var bx = x;
+            var by = y;
+            var br = r + 1e-4;
+            for (var d in [[1, 0], [0, 1], [-1, 0], [0, -1], [0.7, 0.7], [-0.7, 0.7], [-0.7, -0.7], [0.7, -0.7]])
+            {
+                const px = cell.onX ? x : x + d[0] * step;
+                const py = cell.onY ? y : y + d[1] * step;
+                const room = bpRoom(edges, walls, o, px, py, most);
+                if (room > br && bpTurns(plate.solid, px, py) == 1)
+                {
+                    br = room;
+                    bx = px;
+                    by = py;
+                }
+            }
+            if (bx == x && by == y)
+                step = step / 2;
+            else
+                r = br;
+            x = bx;
+            y = by;
+        }
+    }
     if (r < o.radius || r < 0.5 || BP_TAU / 2 * r * r < o.minArea)
-        return { "pockets" : [], "failed" : 0 };
-    return { "pockets" : [{ "curves" : [bpArc(cell.x, cell.y, r, 0, BP_TAU)], "area" : BP_TAU / 2 * r * r }], "failed" : 0 };
+        return none;
+    return { "pockets" : [{ "curves" : [bpArc(x, y, r, 0, BP_TAU)], "area" : BP_TAU / 2 * r * r }], "failed" : 0 };
+}
+
+// The largest circle at (x, y) that keeps every clearance and half a rib to the cell's sides.
+function bpRoom(edges is array, walls is array, o is map, x is number, y is number, most is number) returns number
+{
+    var r = min(most, bpDepth(edges, x, y) - o.rib / 2);
+    for (var w in walls)
+        if (r > 0 && x > w.bounds[0] - r && x < w.bounds[2] + r && y > w.bounds[1] - r && y < w.bounds[3] + r)
+            r = min(r, bpDist(w.c, x, y) - w.d + o.radius);
+    return r;
+}
+
+// ---- Adapting to the plate: no solid leftovers where a cell is too small to cut ----
+
+function bpMake(cell is map, plate is map, o is map) returns map
+{
+    const made = o.pattern == "CIRCLE" ? bpCirclePocket(cell, plate, o) : bpCellPockets(cell, plate, o);
+    var area = 0;
+    for (var p in made.pockets)
+        area += p.area;
+    return { "cell" : cell, "pockets" : made.pockets, "failed" : made.failed, "area" : area,
+            "copies" : (plate.sx && !cell.onX ? 2 : 1) * (plate.sy && !cell.onY ? 2 : 1) };
+}
+
+// Drops corners that repeat, which would give an edge with no clear direction.
+function bpTidy(p is array) returns array
+{
+    var out = [];
+    for (var q in p)
+        if (size(out) == 0 || abs(q[0] - out[size(out) - 1][0]) + abs(q[1] - out[size(out) - 1][1]) > 1e-5)
+            out = append(out, q);
+    while (size(out) > 1 && abs(out[0][0] - out[size(out) - 1][0]) + abs(out[0][1] - out[size(out) - 1][1]) <= 1e-5)
+        out = subArray(out, 0, size(out) - 1);
+    return out;
+}
+
+function bpAdapt(cells is array, plate is map, o is map) returns array
+{
+    var items = [];
+    for (var cell in cells)
+        items = append(items, bpMake(cell, plate, o));
+    if (o.pattern == "FRAME" || o.size <= o.rib)
+        return items;
+    // A pocket smaller than `weak` is worth giving up for larger ones beside it.
+    const full = (o.pattern == "CIRCLE" ? 0.78 : 0.9) * (o.size - o.rib) * (o.size - o.rib);
+    if (o.pattern == "TRIANGLE" || o.pattern == "SPOKES")
+        return bpJoinCells(items, plate, o, full);
+    return bpSpreadCells(items, plate, o, full);
+}
+
+// Is the item within `far` of a point or one of its mirror images?
+function bpNear(item is map, images is array, far is number) returns boolean
+{
+    return bpGap2(images, item.cell.site[0], item.cell.site[1]) < far * far;
+}
+
+// The item again, with its cell stretched to everything closer to it than to any other site.
+function bpStretch(item is map, sites is array, plate is map, o is map) returns map
+{
+    const b = plate.bounds;
+    const e = o.size + o.rib + o.radius;
+    const poly = bpTidy(bpRegion(sites, item.cell.site, [b[0] - e, b[1] - e, b[2] + e, b[3] + e]));
+    if (size(poly) < 3 || bpPolyArea(poly) < bpPolyArea(item.cell.poly) + 0.01)
+        return item;
+    var cell = item.cell;
+    cell.poly = poly;
+    const made = bpMake(cell, plate, o);
+    return made.failed > item.failed || made.area <= item.area ? item : made;
+}
+
+function bpPolyArea(p is array) returns number
+{
+    var a = 0;
+    for (var i = 1; i + 1 < size(p); i += 1)
+        a += (p[i][0] - p[0][0]) * (p[i + 1][1] - p[0][1]) - (p[i][1] - p[0][1]) * (p[i + 1][0] - p[0][0]);
+    return a / 2;
+}
+
+// Hexagons, squares, diamonds, even triangles and Voronoi cells all hold the points closest to their
+// site. So when a site is taken out, its neighbors share the space evenly and stay convex.
+function bpSpreadCells(items is array, plate is map, o is map, full is number) returns array
+{
+    const far = 3 * o.size;
+    var kept = [];
+    var gone = [];
+    var sites = [];
+    for (var item in items)
+        for (var q in bpImages(plate, item.cell.site[0], item.cell.site[1]))
+            if (item.area > 0)
+                sites = append(sites, q);
+            else
+                gone = append(gone, q);
+    for (var item in items)
+        if (item.area > 0)
+            kept = append(kept, bpNear(item, gone, far) ? bpStretch(item, sites, plate, o) : item);
+    // Slivers, smallest first: give one up when its neighbors gain more than it held.
+    var tried = 0;
+    for (var step = 0; step < size(items); step += 1)
+    {
+        var at = -1;
+        var least = 0.3 * full;
+        for (var i = 0; i < size(kept); i += 1)
+            if (kept[i].area > tried && kept[i].area < least)
+            {
+                at = i;
+                least = kept[i].area;
+            }
+        if (at < 0)
+            break;
+        tried = least;
+        const images = bpImages(plate, kept[at].cell.site[0], kept[at].cell.site[1]);
+        var rest = [];
+        for (var q in sites)
+            if (bpGap2(images, q[0], q[1]) > 1e-9)
+                rest = append(rest, q);
+        var next = [];
+        var gain = -kept[at].area * kept[at].copies;
+        for (var i = 0; i < size(kept); i += 1)
+        {
+            if (i == at)
+                continue;
+            var item = kept[i];
+            if (bpNear(item, images, far))
+            {
+                const wide = bpStretch(item, rest, plate, o);
+                if (wide.area <= max(2 * full, item.area))
+                {
+                    gain += (wide.area - item.area) * item.copies;
+                    item = wide;
+                }
+            }
+            next = append(next, item);
+        }
+        if (gain > 0)
+        {
+            kept = next;
+            sites = rest;
+        }
+    }
+    return kept;
+}
+
+// Triangles and spokes: a small leftover is joined to the neighbor that gains the most.
+function bpJoinCells(items is array, plate is map, o is map, full is number) returns array
+{
+    var kept = items;
+    var again = true;
+    for (var pass = 0; pass < 4 && again; pass += 1)
+    {
+        again = false;
+        for (var d = 0; d < size(kept); d += 1)
+        {
+            const small = kept[d];
+            if (small.area >= 0.3 * full)
+                continue;
+            var best = undefined;
+            var at = -1;
+            var gain = 0;
+            for (var i = 0; i < size(kept); i += 1)
+            {
+                const item = kept[i];
+                if (i == d || item.cell.onX != small.cell.onX || item.cell.onY != small.cell.onY)
+                    continue;
+                const cells = o.pattern == "SPOKES" ? bpJoinSectors(item.cell, small.cell, plate) : bpJoinPolys(item.cell, small.cell, plate);
+                if (size(cells) != 1)
+                    continue;
+                const made = bpMake(cells[0], plate, o);
+                var more = made.area - item.area - small.area;
+                // Two empty outer sectors may join up to match the one inside them, which can then take both.
+                if (o.pattern == "SPOKES" && made.area == 0)
+                    for (var k in kept)
+                        if (k.area > 0 && size(bpJoinSectors(k.cell, cells[0], plate)) == 1)
+                            more = 1e-6;
+                if (more > gain && made.failed <= item.failed + small.failed && made.area < max(2.4 * full, item.area * 1.3))
+                {
+                    gain = more;
+                    best = made;
+                    at = i;
+                }
+            }
+            if (at < 0)
+                continue;
+            kept[at] = best;
+            kept[d] = kept[size(kept) - 1];
+            kept = subArray(kept, 0, size(kept) - 1);
+            again = true;
+            d -= 1;
+        }
+    }
+    return kept;
+}
+
+// Two sectors side by side in a ring, or one outside the other, as one. Empty when they do not match.
+function bpJoinSectors(a is map, b is map, plate is map) returns array
+{
+    for (var k in [[a.sector, b.sector], [b.sector, a.sector]])
+    {
+        const s = k[0];
+        const t = k[1];
+        const turn = bpWrap(t[0] - s[0] - s[1] + 1e-6);
+        if (abs(s[2] - t[2]) < 1e-6 && abs(s[3] - t[3]) < 1e-6 && turn < 2e-6 && s[1] + t[1] < 2.2)
+            return bpPlaceSector([], plate, s[0], s[1] + t[1], s[2], s[3]);
+        if (abs(s[3] - t[2]) < 1e-6 && abs(s[1] - t[1]) < 1e-6 && bpWrap(t[0] - s[0] + 1e-6) < 2e-6)
+            return bpPlaceSector([], plate, s[0], s[1], s[2], t[3]);
+    }
+    return [];
+}
+
+// Convex cell `a` with as much of its neighbor `b` as keeps it convex. Empty when they share no side.
+function bpJoinPolys(a is map, b is map, plate is map) returns array
+{
+    const p = a.poly;
+    const q = b.poly;
+    const n = size(p);
+    const m = size(q);
+    for (var i = 0; i < n; i += 1)
+        for (var j = 0; j < m; j += 1)
+        {
+            const p1 = p[(i + 1) % n];
+            const q1 = q[(j + 1) % m];
+            if (abs(p[i][0] - q1[0]) + abs(p[i][1] - q1[1]) > 1e-6 || abs(p1[0] - q[j][0]) + abs(p1[1] - q[j][1]) > 1e-6)
+                continue;
+            var piece = q;
+            for (var k = 0; k < n && size(piece) > 2; k += 1)
+            {
+                if (k == i)
+                    continue;
+                const g = p[k];
+                const h = p[(k + 1) % n];
+                piece = bpClip(piece, g[0], g[1], h[1] - g[1], g[0] - h[0]);
+            }
+            piece = bpTidy(piece);
+            if (size(piece) < 3)
+                return [];
+            // Walk around `a`, putting the corners of the piece where the shared side was.
+            const sx = p1[0] - p[i][0];
+            const sy = p1[1] - p[i][1];
+            const len = sqrt(sx * sx + sy * sy);
+            var extra = [];
+            var start = 0;
+            for (var k = 0; k < size(piece); k += 1)
+            {
+                const v = piece[k];
+                const w = piece[(k + 1) % size(piece)];
+                const dv = ((v[0] - p[i][0]) * sy - (v[1] - p[i][1]) * sx) / len;
+                const dw = ((w[0] - p[i][0]) * sy - (w[1] - p[i][1]) * sx) / len;
+                if (dv <= 1e-5 && dw > 1e-5)
+                    start = k + 1;
+            }
+            for (var k = 0; k < size(piece); k += 1)
+            {
+                const v = piece[(start + k) % size(piece)];
+                if (((v[0] - p[i][0]) * sy - (v[1] - p[i][1]) * sx) / len > 1e-5)
+                    extra = append(extra, v);
+            }
+            var poly = [];
+            for (var k = 0; k < n; k += 1)
+            {
+                poly = append(poly, p[k]);
+                if (k == i)
+                    for (var v in extra)
+                        poly = append(poly, v);
+            }
+            poly = bpTidy(poly);
+            const c = bpCentroid(poly);
+            var out = a;
+            out.poly = poly;
+            out.x = a.onX ? a.x : c[0];
+            out.y = a.onY ? a.y : c[1];
+            return [out];
+        }
+    return [];
 }
 
 // Where the spokes meet: the picked point, else the largest hole near the middle, else the middle.
@@ -2400,13 +2797,11 @@ function bpPockets(face is map, o is map) returns map
         var pockets = [];
         var removed = 0;
         var failed = 0;
-        for (var cell in cells)
+        for (var made in bpAdapt(cells, plate, o))
         {
-            const made = o.pattern == "CIRCLE" ? bpCirclePocket(cell, plate, o) : bpCellPockets(cell, plate, o);
-            const flipX = plate.sx && !cell.onX;
-            const flipY = plate.sy && !cell.onY;
-            const copies = (flipX ? 2 : 1) * (flipY ? 2 : 1);
-            failed += made.failed * copies;
+            const flipX = plate.sx && !made.cell.onX;
+            const flipY = plate.sy && !made.cell.onY;
+            failed += made.failed * made.copies;
             for (var p in made.pockets)
             {
                 pockets = append(pockets, p);
@@ -2416,7 +2811,7 @@ function bpPockets(face is map, o is map) returns map
                     pockets = append(pockets, bpMirrorPocket(p, plate.mx, plate.my, false, true));
                 if (flipX && flipY)
                     pockets = append(pockets, bpMirrorPocket(p, plate.mx, plate.my, true, true));
-                removed += p.area * copies;
+                removed += p.area * made.copies;
             }
         }
         if (removed > best.removed)
