@@ -1,0 +1,14 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  plates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node test/run.mjs 20000
+      - run: node test/mutate.mjs
