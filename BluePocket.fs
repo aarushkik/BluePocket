@@ -874,9 +874,11 @@ function bpClearOf(walls is array, x is number, y is number) returns boolean
 // The pieces of one shrunken cell that keep every clearance. `edges`: its straight sides,
 // `rounds`: circles it must stay inside (counterclockwise) or outside (clockwise).
 // Returns closed loops: counterclockwise = a pocket core, clockwise = something left standing
-// inside one.
-function bpTrace(edges is array, rounds is array, field is map, solid is array) returns map
+// inside one. Where several clearances cross at almost one point, the ends may miss each other by a
+// few thousandths of a millimeter: `loose` (1 = exact) is how much further to reach for the next one.
+function bpTrace(edges is array, rounds is array, field is map, solid is array, loose is number) returns map
 {
+    const join = BP_JOIN * loose;
     var curves = [];
     for (var e in edges)
         curves = append(curves, { "c" : e, "bounds" : bpBox(e), "kind" : 0 });
@@ -920,7 +922,7 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
         var from = 0;
         for (var k = 1; k < size(ts); k += 1)
         {
-            if ((ts[k] - from) * c.len < BP_SHORT)
+            if ((ts[k] - from) * c.len < BP_SHORT * loose)
                 continue;
             const t0 = from;
             const t1 = ts[k];
@@ -950,13 +952,24 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
         }
     }
     var used = [];
-    for (var p in pieces)
+    var long = []; // where to start: on specks last, as they may lead nowhere
+    var specks = [];
+    for (var j = 0; j < size(pieces); j += 1)
+    {
         used = append(used, false);
+        if ((pieces[j].t1 - pieces[j].t0) * curves[pieces[j].i].c.len < 3 * join)
+            specks = append(specks, j);
+        else
+            long = append(long, j);
+    }
+    for (var j in specks)
+        long = append(long, j);
     var loops = [];
-    for (var s = 0; s < size(pieces); s += 1)
+    for (var s in long)
     {
         if (used[s])
             continue;
+        var walked = 0;
         var chain = [];
         var cur = s;
         var closed = false;
@@ -965,6 +978,7 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
             used[cur] = true;
             chain = append(chain, pieces[cur]);
             const p = pieces[cur];
+            walked += (p.t1 - p.t0) * curves[p.i].c.len;
             var best = -1;
             var bestTurn = -100;
             for (var j = 0; j < size(pieces); j += 1)
@@ -972,8 +986,10 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
                 if (used[j] && j != s)
                     continue;
                 const q = pieces[j];
-                if (abs(q.x0 - p.x1) + abs(q.y0 - p.y1) > BP_JOIN)
+                if (abs(q.x0 - p.x1) + abs(q.y0 - p.y1) > join)
                     continue;
+                if (j == s && walked < 3 * join)
+                    continue; // a speck is not a loop
                 var turn = bpAtan2(p.r1[0] * q.r0[1] - p.r1[1] * q.r0[0], p.r1[0] * q.r0[0] + p.r1[1] * q.r0[1]);
                 if (turn > 3.1415)
                     turn = -turn;
@@ -983,6 +999,8 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
                     best = j;
                 }
             }
+            if (best < 0 && walked < 3 * join)
+                break; // a speck beside the outline
             if (best < 0)
                 return { "ok" : false, "loops" : [] };
             if (best == s)
@@ -990,6 +1008,8 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
             else
                 cur = best;
         }
+        if (!closed)
+            continue;
         // Join pieces that are really one line or arc.
         var merged = [];
         for (var p in chain)
@@ -1291,7 +1311,10 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
         var strutted = []; // spots that already have struts
         for (var pass = 0; pass < 8 && !done; pass += 1)
         {
-            const traced = bpTrace(edges, rounds, field, plate.solid);
+            var traced = { "ok" : false, "loops" : [] };
+            for (var loose in [1, 4, 12, 30])
+                if (!traced.ok)
+                    traced = bpTrace(edges, rounds, field, plate.solid, loose);
             if (!traced.ok)
                 return { "pockets" : [], "failed" : 1 };
             loops = [];
