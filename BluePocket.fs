@@ -1192,19 +1192,36 @@ function bpGrow(loop is array, r is number) returns map
             corner = append(corner, [(c.x1 + g.x0) / 2 + r * bpCos(a), (c.y1 + g.y0) / 2 + r * bpSin(a)]);
         }
     }
+    // An arc around a sharp corner of the clearance itself shrinks to a point, and so do specks.
+    var points = [];
+    for (var i = 0; i < n; i += 1)
+    {
+        const b = body[i];
+        const gap = abs(b.x1 - b.x0) + abs(b.y1 - b.y0);
+        points = append(points, gap < 3e-3 && (parts[i].len < 0.02 || (b.arc && parts[i].len < 7 * r + 0.01 && parts[i].sw < 0 && parts[i].r < r + 3e-3)));
+    }
+    for (var i = 0; i < n; i += 1)
+    {
+        if (!points[i] || corner[i] != undefined)
+            continue;
+        // The next edge that stays starts where this one did.
+        for (var k = 1; k < n; k += 1)
+        {
+            const j = (i + k) % n;
+            body[j].x0 = body[i].x0;
+            body[j].y0 = body[i].y0;
+            if (!points[j] || corner[j] != undefined)
+                break;
+        }
+    }
     var out = [];
     for (var i = 0; i < n; i += 1)
     {
         const b = body[i];
         const g = body[(i + 1) % n];
-        // An arc around a sharp corner of the clearance itself shrinks to a point.
-        const point = b.arc && abs(b.x1 - b.x0) + abs(b.y1 - b.y0) < 3e-3 && parts[i].len < 7 * r + 0.01 && parts[i].sw < 0 && parts[i].r < r + 3e-3;
+        const point = points[i];
         if (point && corner[i] == undefined)
-        {
-            body[(i + 1) % n].x0 = b.x0;
-            body[(i + 1) % n].y0 = b.y0;
             continue;
-        }
         if (!point)
             out = append(out, b.arc ? bpArc3(b.x0, b.y0, b.xm, b.ym, b.x1, b.y1) : bpSeg(b.x0, b.y0, b.x1, b.y1));
         if (corner[i] != undefined)
