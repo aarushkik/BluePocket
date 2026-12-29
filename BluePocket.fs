@@ -50,11 +50,11 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
     {
         annotation { "Name" : "Faces to pocket", "Filter" : EntityType.FACE && GeometryType.PLANE && BodyType.SOLID, "MaxNumberOfPicks" : 25 }
         definition.faces is Query;
-        annotation { "Name" : "Pattern", "Default" : PocketPattern.HEXAGON }
+        annotation { "Name" : "Pattern", "Default" : PocketPattern.HEXAGON, "UIHint" : UIHint.SHOW_LABEL }
         definition.pattern is PocketPattern;
         annotation { "Name" : "Pocket size", "Description" : "About how far apart the pockets are. Bigger means fewer, larger pockets." }
         isLength(definition.size, { (millimeter) : [4, 32, 1000], (inch) : 1.25 } as LengthBoundSpec);
-        annotation { "Name" : "Struts", "Default" : StrutSize.STANDARD, "Description" : "Sets the strut width and matching borders and corners." }
+        annotation { "Name" : "Struts", "Default" : StrutSize.STANDARD, "UIHint" : UIHint.SHOW_LABEL, "Description" : "Sets the strut width and matching borders and corners." }
         definition.strutSize is StrutSize;
         if (definition.strutSize == StrutSize.CUSTOM)
         {
@@ -67,7 +67,7 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             annotation { "Name" : "Corner radius", "Description" : "At least the radius of your end mill." }
             isLength(definition.radius, { (millimeter) : [0, 3, 50], (inch) : 0.125 } as LengthBoundSpec);
         }
-        annotation { "Name" : "Depth", "Default" : PocketDepth.THROUGH }
+        annotation { "Name" : "Depth", "Default" : PocketDepth.THROUGH, "UIHint" : UIHint.SHOW_LABEL }
         definition.depthType is PocketDepth;
         if (definition.depthType == PocketDepth.BLIND)
         {
@@ -126,7 +126,7 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
                 annotation { "Name" : "Center (point or round edge)", "Filter" : EntityType.VERTEX || (EntityType.EDGE && GeometryType.CIRCLE), "MaxNumberOfPicks" : 1 }
                 definition.center is Query;
             }
-            annotation { "Name" : "Symmetry", "Default" : PocketSymmetry.AUTO }
+            annotation { "Name" : "Symmetry", "Default" : PocketSymmetry.AUTO, "UIHint" : UIHint.SHOW_LABEL }
             definition.symmetry is PocketSymmetry;
             annotation { "Name" : "Line up with the longest edge", "Default" : true }
             definition.align is boolean;
