@@ -109,6 +109,11 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
         {
             annotation { "Name" : "Layouts to try", "Description" : "Tries this many arrangements and keeps the lightest." }
             isInteger(definition.layouts, { (unitless) : [1, 1, 12] } as IntegerBoundSpec);
+            if (definition.pattern == PocketPattern.CIRCLE)
+            {
+                annotation { "Name" : "Fit holes to edges", "Default" : true, "Description" : "Holes along edges become smooth rounded shapes that follow them. Off keeps every hole a circle." }
+                definition.fitted is boolean;
+            }
             if (definition.pattern == PocketPattern.VORONOI || definition.pattern == PocketPattern.TRIANGLE)
             {
                 annotation { "Name" : "Variation", "Description" : "Each number gives a different arrangement." }
@@ -230,6 +235,7 @@ function bpOptions(definition is map) returns map
             "connectMax" : (definition.pattern == PocketPattern.FRAME || definition.connect) ? definition.connectMax / millimeter : 0,
             "symmetry" : symmetries[definition.symmetry], "layouts" : definition.layouts,
             "seed" : (definition.pattern == PocketPattern.VORONOI || definition.pattern == PocketPattern.TRIANGLE) ? definition.seed : 7,
+            "fitted" : definition.pattern == PocketPattern.CIRCLE && definition.fitted,
             "relax" : definition.pattern == PocketPattern.VORONOI ? definition.relax : 0,
             "spokes" : definition.pattern == PocketPattern.SPOKES ? definition.spokes : 0,
             "minArea" : definition.minArea, "bigHole" : definition.bigHole / millimeter };
@@ -665,6 +671,12 @@ function bpTurns(curves is array, x is number, y is number) returns number
     {
         if (!c.arc && (c.y0 > y) == (c.y1 > y))
             continue;
+        if (c.arc && abs(c.sw) > BP_TAU - 1e-9)
+        {
+            if ((x - c.cx) * (x - c.cx) + (y - c.cy) * (y - c.cy) < c.r * c.r)
+                sum += c.sw > 0 ? 1 : -1;
+            continue;
+        }
         const side = (c.x1 - c.x0) * (y - c.y0) - (c.y1 - c.y0) * (x - c.x0);
         // The chord crosses the ray going right from the point...
         if (c.y0 <= y && c.y1 > y && side > 0)
@@ -674,9 +686,7 @@ function bpTurns(curves is array, x is number, y is number) returns number
         // ...or the point is between an arc and its chord.
         if (c.arc && (x - c.cx) * (x - c.cx) + (y - c.cy) * (y - c.cy) < c.r * c.r)
         {
-            if (abs(c.sw) > BP_TAU - 1e-9)
-                sum += c.sw > 0 ? 1 : -1;
-            else if (c.sw > 0 && side <= 0)
+            if (c.sw > 0 && side <= 0)
                 sum += 1;
             else if (c.sw < 0 && side > 0)
                 sum -= 1;
@@ -1498,6 +1508,9 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
         }
     }
     var field = bpEmptyField();
+    // The same clearances for the rounder corners of holes that are fitted to the border.
+    var soft = bpEmptyField();
+    const softer = max(o.radius, (max(o.size, bpLeastSize(o)) - o.rib) / 4);
     var solid = [];
     var holes = [];
     var outline = [];
@@ -1520,6 +1533,7 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
         else
             holes = append(holes, { "x" : (b[0] + b[2]) / 2, "y" : (b[1] + b[3]) / 2, "r" : wide / 2, "big" : big, "loop" : loop });
         field = bpAddLoop(field, loop, (isOuter || big ? o.margin : o.ring) + o.radius);
+        soft = bpAddLoop(soft, loop, (isOuter || big ? o.margin : o.ring) + softer);
         for (var c in bpWeld(loop))
             solid = append(solid, c);
     }
@@ -1528,6 +1542,7 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     {
         const loop = bpArea(raw) < 0 ? raw : bpFlip(raw);
         field = bpAddLoop(field, loop, o.radius);
+        soft = bpAddLoop(soft, loop, softer);
         for (var c in bpWeld(loop))
         {
             solid = append(solid, c);
@@ -1540,7 +1555,7 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     var sy = o.symmetry == "AUTO" || o.symmetry == "Y";
     sx = sx && bpIsMirrored(solid, 0, mx, 2e-3) && bpIsMirrored(extra, 0, mx, 2e-3);
     sy = sy && bpIsMirrored(solid, 1, my, 2e-3) && bpIsMirrored(extra, 1, my, 2e-3);
-    var plate = { "error" : "", "field" : field, "solid" : solid, "holes" : holes, "outline" : outline, "bounds" : bounds,
+    var plate = { "error" : "", "field" : field, "soft" : soft, "softer" : softer, "solid" : solid, "holes" : holes, "outline" : outline, "bounds" : bounds,
         "area" : area, "mx" : mx, "my" : my, "sx" : sx, "sy" : sy };
     var all = struts;
     if (o.connect || o.pattern == "FRAME")
@@ -1550,7 +1565,10 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     plate.thin = size(all) > 0 ? min(o.rib, o.strut) : o.rib;
     // Widths differ by a hair so struts drawn over each other never share an edge exactly.
     for (var i = 0; i < size(all); i += 1)
+    {
         plate.field = bpAddStrut(plate.field, all[i], o.strut / 2 + o.radius + 1e-4 * (1 + i % 17));
+        plate.soft = bpAddStrut(plate.soft, all[i], o.strut / 2 + softer + 1e-4 * (1 + i % 17));
+    }
     return plate;
 }
 
@@ -2666,7 +2684,24 @@ function bpRoom(edges is array, walls is array, o is map, x is number, y is numb
 
 function bpMake(cell is map, plate is map, o is map) returns map
 {
-    const made = o.pattern == "CIRCLE" ? bpCirclePocket(cell, plate, o) : bpCellPockets(cell, plate, o);
+    var made = o.pattern == "CIRCLE" ? bpCirclePocket(cell, plate, o) : bpCellPockets(cell, plate, o);
+    if (o.pattern == "CIRCLE" && o.fitted)
+    {
+        // Where no full circle fits, follow the border with one smooth rounded pocket instead.
+        const even = o.size / 2 - o.rib / 2;
+        const round = size(made.pockets) > 0 ? made.pockets[0].area : 0;
+        // (0.87 is the area of a regular cell of size 1: a larger one has been stretched to the border.)
+        if (round < 0.97 * BP_TAU / 2 * even * even || bpPolyArea(cell.poly) > 0.88 * o.size * o.size)
+        {
+            var near = plate;
+            near.field = plate.soft;
+            var smooth = o;
+            smooth.radius = plate.softer;
+            const other = bpCellPockets(cell, near, smooth);
+            if (other.failed == 0 && size(other.pockets) == 1 && other.pockets[0].area > 1.1 * round)
+                made = other;
+        }
+    }
     var area = 0;
     for (var p in made.pockets)
         area += p.area;
@@ -2741,7 +2776,7 @@ function bpStretch(item is map, sites is array, plate is map, o is map) returns 
 // spokes, between circles and the border. Always the most open spot first.
 function bpFill(items is array, cells is array, plate is map, o is map, full is number) returns array
 {
-    const round = o.pattern == "CIRCLE";
+    const round = o.pattern == "CIRCLE" && !o.fitted;
     const even = o.size / 2 - o.rib / 2;
     const smallest = sqrt(2 * o.minArea / BP_TAU);
     const least = round ? max(0.35 * even, max(o.radius, max(0.5, smallest)) + 1e-6) : max(1.02 * o.radius, max(0.5, max(0.8 * smallest, 0.2 * even)));
@@ -2876,11 +2911,18 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
     {
         const c = limit[0];
         // Long arcs in pieces: the nearest point then has the whole piece behind it.
-        const n = c.arc ? ceil(abs(c.sw) / 0.4) : 1;
+        const n = c.arc ? ceil(abs(c.sw) / 0.3) : 1;
         for (var k = 0; k < n && size(poly) > 2; k += 1)
         {
             const piece = n == 1 ? c : bpArc(c.cx, c.cy, c.r, c.a0 + c.sw * k / n, c.sw / n);
-            const q = bpClosest(piece, x, y);
+            // Seen from inside its circle an arc bulges away, and all of it is behind its chord.
+            const inside = c.arc && (x - c.cx) * (x - c.cx) + (y - c.cy) * (y - c.cy) < c.r * c.r;
+            var q = bpClosest(piece, x, y);
+            if (inside && piece.len > 1e-3)
+            {
+                const chord = bpSeg(piece.x0, piece.y0, piece.x1, piece.y1);
+                q = bpClosest(chord, x, y);
+            }
             const dx = q[0] - x;
             const dy = q[1] - y;
             const d = sqrt(dx * dx + dy * dy);
@@ -2914,8 +2956,11 @@ function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is numbe
     var x = x0;
     var y = y0;
     var r = bpFreeRoom(plate, walls, near, o, x, y, most);
+    if (r < -1.5 * o.rib)
+        return [x, y, r]; // well inside a pocket or a hole
     var step = o.size / 8;
-    for (var pass = 0; pass < 40 && step > 0.05 && r < most - 1e-6; pass += 1)
+    const fine = max(0.05, o.size / 200);
+    for (var pass = 0; pass < 40 && step > fine && r < most - 1e-6; pass += 1)
     {
         var bx = x;
         var by = y;
@@ -3224,6 +3269,8 @@ function bpLeastSize(o is map) returns number
 {
     if (o.pattern == "CIRCLE")
         return o.rib + 2.04 * max(0.5, max(o.radius, sqrt(2 * o.minArea / BP_TAU)));
+    if (o.pattern == "FRAME")
+        return 0;
     // Area of the cell shape and the radius of the circle inside it, for a size of 1.
     const shapes = { "HEXAGON" : [3.46, 0.5], "SQUARE" : [4, 0.5], "DIAMOND" : [4, 0.5], "ISOGRID" : [5.2, 0.433],
             "TRIANGLE" : [5.2, 0.39], "VORONOI" : [3.6, 0.44], "SPOKES" : [4.2, 0.42] };

@@ -126,5 +126,6 @@ export function makePlate(n) {
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const turnRound = c => R() < 0.5 ? c : c.arc ? arc(c.cx, c.cy, c.r, c.a0 + c.sw, -c.sw) : seg(c.x1, c.y1, c.x0, c.y0);
   const L = loops.map(l => l.map(move));
+  o.fitted = pattern === 'CIRCLE' && Math.floor(n / 9) % 4 !== 3; // every fourth round-hole plate keeps plain circles
   return { n, shape, layout, pattern, strutKind, o, loops: L, edges: shuffle(L.flat().map(turnRound)), keeps: keeps.map(l => l.map(move)), struts: struts.map(move) };
 }
