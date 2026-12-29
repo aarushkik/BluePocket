@@ -2783,7 +2783,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
     for (var q in starts)
     {
         const spot = bpClimb(plate, cut, o, q[0], q[1], even);
-        if (spot[2] >= least)
+        if (spot[2] >= least && bpGap2(spots, spot[0], spot[1]) > 0.02 * least * least)
             spots = append(spots, spot);
     }
     // Largest first; the others then settle for what is left.
@@ -2826,7 +2826,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 hit = hit || !bpApart(f.bounds, box, 0);
             if (hit)
                 spot = bpClimb(plate, cut, o, spot[0], spot[1], even);
-            if (spot[2] >= least)
+            if (spot[2] >= least && (!hit || bpGap2(next, spot[0], spot[1]) > 0.02 * least * least))
                 next = append(next, spot);
         }
         spots = next;
@@ -2860,9 +2860,9 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
     for (var k = 0; k < 8; k += 1)
         poly = append(poly, [x + e * bpCos((k + 0.5) * BP_TAU / 8), y + e * bpSin((k + 0.5) * BP_TAU / 8)]);
     if (plate.sx && x != plate.mx)
-        poly = bpClip(poly, plate.mx, y, 1, 0);
+        poly = bpClip(poly, plate.mx, y, -1, 0);
     if (plate.sy && y != plate.my)
-        poly = bpClip(poly, x, plate.my, 0, 1);
+        poly = bpClip(poly, x, plate.my, 0, -1);
     // [curve, how far the edge of the region stays from it]
     var limits = [];
     for (var p in cut)
@@ -2888,7 +2888,7 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
                 return [];
             const t = (d - limit[1]) / d;
             if (t > 0 && t * d < 1.1 * e)
-                poly = bpClip(poly, x + t * dx, y + t * dy, -dx / d, -dy / d);
+                poly = bpClip(poly, x + t * dx, y + t * dy, dx / d, dy / d);
             else if (t <= 0)
                 return [];
         }
