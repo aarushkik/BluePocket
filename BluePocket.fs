@@ -2900,10 +2900,10 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 continue;
             var spot = spots[i];
             const r = spot[2] + o.rib;
-            const box = [spot[0] - r, spot[1] - r, spot[0] + r, spot[1] + r];
+            const zone = [spot[0] - r, spot[1] - r, spot[0] + r, spot[1] + r];
             var hit = false;
             for (var f in fresh)
-                hit = hit || !bpApart(f.bounds, box, 0);
+                hit = hit || !bpApart(f.bounds, zone, 0);
             if (hit)
                 spot = bpClimb(plate, cut, o, spot[0], spot[1], even);
             if (spot[2] >= least && (!hit || bpGap2(next, spot[0], spot[1]) > 0.02 * least * least))
@@ -2993,9 +2993,9 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
 }
 
 // How far a point is outside a box.
-function bpDistTo(box is array, p is array) returns number
+function bpDistTo(zone is array, p is array) returns number
 {
-    return max(max(box[0] - p[0], p[0] - box[2]), max(box[1] - p[1], p[1] - box[3]));
+    return max(max(zone[0] - p[0], p[0] - zone[2]), max(zone[1] - p[1], p[1] - zone[3]));
 }
 
 // The walls or pockets that reach within `reach` of a point.

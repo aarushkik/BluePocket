@@ -24,6 +24,7 @@ const COPY = v => Array.isArray(v) ? v.map(COPY) : (v !== null && typeof v === '
 
 export function transpile(src, strict = false) {
   let js = src.replace(/\/\/[^\n]*/g, '');
+  if (/\b(box|new|switch|export|import|predicate|operator|precondition|typecheck)\b/.test(js)) throw new Error('core uses a word FeatureScript reserves');
   if (/\^|\bmeter\b|\bradian\b|~/.test(js)) throw new Error('core uses something the transpiler does not support');
   js = js.replace(/^function (\w+)\(([^)]*)\) returns \w+/gm, (_, n, p) => `function ${n}(${p.replace(/ is \w+/g, '')})`);
   js = js.replace(/for \(var (\w+) in /g, strict ? 'for (let $1 of ' : 'for (let $1 of ');
