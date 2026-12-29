@@ -2784,7 +2784,8 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
     var cut = [];
     for (var item in items)
         for (var p in item.pockets)
-            cut = bpCutImages(cut, plate, item.cell, p);
+            for (var q in bpCutImages(plate, item.cell, p))
+                cut = append(cut, q);
     // Look in every cell that is mostly solid.
     var starts = [];
     for (var item in cells)
@@ -2865,7 +2866,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
         else if (size(cell.poly) > 2)
         {
             // Pockets that curve round this spot: follow them exactly.
-            var with = plate;
+            var base = plate;
             for (var p in bpNearby(cut, c, o.size, o.rib))
             {
                 var bent = false;
@@ -2874,18 +2875,19 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 if (!bent)
                     continue;
                 const loop = bpFlip(p.curves);
-                with.field = bpAddLoop(with.field, loop, o.rib + o.radius);
+                base.field = bpAddLoop(base.field, loop, o.rib + o.radius);
                 if (o.fitted)
-                    with.soft = bpAddLoop(with.soft, loop, o.rib + plate.softer);
+                    base.soft = bpAddLoop(base.soft, loop, o.rib + plate.softer);
             }
-            made = bpMake(cell, with, o);
+            made = bpMake(cell, base, o);
         }
         const before = size(cut);
         if (made.area > 0 && made.failed == 0 && (round || made.area > 0.08 * full))
         {
             out = append(out, made);
             for (var p in made.pockets)
-                cut = bpCutImages(cut, plate, cell, p);
+                for (var q in bpCutImages(plate, cell, p))
+                    cut = append(cut, q);
         }
         const fresh = subArray(cut, before, size(cut));
         var next = [];
@@ -2909,10 +2911,10 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
     return out;
 }
 
-// Adds a pocket and its mirror images, with their bounds, to a list.
-function bpCutImages(cut is array, plate is map, cell is map, pocket is map) returns array
+// A pocket and its mirror images, with their bounds.
+function bpCutImages(plate is map, cell is map, pocket is map) returns array
 {
-    var out = cut;
+    var out = [];
     for (var flipX in [false, true])
         for (var flipY in [false, true])
         {
