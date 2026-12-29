@@ -2792,6 +2792,8 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
         const mid = [item.cell.x, item.cell.y];
         if (item.area > (round ? 0.999 * BP_TAU / 2 * even * even : 0.5 * full))
             continue;
+        if (bpDistTo(plate.bounds, mid) > 0.7 * o.size)
+            continue;
         var points = [mid];
         const n = size(item.cell.poly);
         for (var k = 0; k < n; k += 1)
@@ -2861,7 +2863,23 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
             made.copies = (plate.sx && !cell.onX ? 2 : 1) * (plate.sy && !cell.onY ? 2 : 1);
         }
         else if (size(cell.poly) > 2)
-            made = bpMake(cell, plate, o);
+        {
+            // Pockets that curve round this spot: follow them exactly.
+            var with = plate;
+            for (var p in bpNearby(cut, c, o.size, o.rib))
+            {
+                var bent = false;
+                for (var e in p.curves)
+                    bent = bent || (e.arc && (c[0] - e.cx) * (c[0] - e.cx) + (c[1] - e.cy) * (c[1] - e.cy) < e.r * e.r);
+                if (!bent)
+                    continue;
+                const loop = bpFlip(p.curves);
+                with.field = bpAddLoop(with.field, loop, o.rib + o.radius);
+                if (o.fitted)
+                    with.soft = bpAddLoop(with.soft, loop, o.rib + plate.softer);
+            }
+            made = bpMake(cell, with, o);
+        }
         const before = size(cut);
         if (made.area > 0 && made.failed == 0 && (round || made.area > 0.08 * full))
         {
@@ -2932,19 +2950,28 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
     for (var limit in limits)
     {
         const c = limit[0];
-        // Long arcs in pieces: the nearest point then has the whole piece behind it.
-        const n = c.arc ? ceil(abs(c.sw) / 0.3) : 1;
+        // Seen from outside its circle an arc is all behind its nearest point. Seen from inside, or
+        // from the side, it goes in pieces; bpFill adds the exact curve for those.
+        const inside = c.arc && (x - c.cx) * (x - c.cx) + (y - c.cy) * (y - c.cy) < c.r * c.r;
+        var n = 1;
+        if (c.arc)
+        {
+            const t = bpArcT(c, bpAtan2(y - c.cy, x - c.cx));
+            if (inside || t < 0 || t > 1)
+                n = ceil(abs(c.sw) / 0.3);
+        }
         for (var k = 0; k < n && size(poly) > 2; k += 1)
         {
             const piece = n == 1 ? c : bpArc(c.cx, c.cy, c.r, c.a0 + c.sw * k / n, c.sw / n);
-            // Seen from inside its circle an arc bulges away, and all of it is behind its chord.
-            const inside = c.arc && (x - c.cx) * (x - c.cx) + (y - c.cy) * (y - c.cy) < c.r * c.r;
-            var q = bpClosest(piece, x, y);
-            if (inside && piece.len > 1e-3)
+            if (inside)
             {
-                const chord = bpSeg(piece.x0, piece.y0, piece.x1, piece.y1);
-                q = bpClosest(chord, x, y);
+                const m = bpAt(piece, 0.5);
+                const ux = (m[0] - c.cx) / c.r;
+                const uy = (m[1] - c.cy) / c.r;
+                poly = bpClip(poly, m[0] - limit[1] * ux, m[1] - limit[1] * uy, ux, uy);
+                continue;
             }
+            const q = bpClosest(piece, x, y);
             const dx = q[0] - x;
             const dy = q[1] - y;
             const d = sqrt(dx * dx + dy * dy);
@@ -2958,6 +2985,12 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
         }
     }
     return size(poly) > 2 ? bpTidy(poly) : [];
+}
+
+// How far a point is outside a box.
+function bpDistTo(box is array, p is array) returns number
+{
+    return max(max(box[0] - p[0], p[0] - box[2]), max(box[1] - p[1], p[1] - box[3]));
 }
 
 // The walls or pockets that reach within `reach` of a point.
