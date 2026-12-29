@@ -1128,7 +1128,7 @@ function bpGrow(loop is array, r is number) returns map
 {
     var parts = [];
     for (var c in loop)
-        if (c.len > 0.01 || (c.arc && abs(c.sw) > 0.1))
+        if (c.len > 0.01 || (c.arc && abs(c.sw) > 0.1 && r > 5e-3))
             parts = append(parts, c);
     const n = size(parts);
     var body = [];
@@ -1158,7 +1158,7 @@ function bpGrow(loop is array, r is number) returns map
         const n0 = bpRight(c, 1);
         const n1 = bpRight(g, 0);
         const turn = bpCcw(n0[0], n0[1], n1[0], n1[1]);
-        if (turn > 3.3 && turn < BP_TAU - 0.025)
+        if (r > 5e-3 && turn > 3.3 && turn < BP_TAU - 0.025)
             return { "ok" : false, "curves" : [], "area" : 0 }; // a corner pointing inward: never drawn
         if (turn > 3.3 || r * turn < 5e-3)
         {
@@ -1371,7 +1371,7 @@ function bpPocketBox(p is map) returns array
 function bpIsMirrored(curves is array, axis is number, mid is number, tol is number) returns boolean
 {
     for (var c in curves)
-        for (var t in [0, 0.31, 0.5, 0.77])
+        for (var t in [0, 0.31, 0.5, 0.77, 1])
         {
             var q = bpAt(c, t);
             q[axis] = 2 * mid - q[axis];

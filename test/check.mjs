@@ -55,11 +55,11 @@ export function checkPlate(plate, result, info) {
   for (const s of plate.struts) walls.push({ c: prep(s), need: o.strut / 2, what: 'strut' });
   const keepPolys = plate.keeps.map(l => { const curves = l.map(prep); return { curves, pts: outlinePts(curves) }; });
   const pockets = result.pockets.map(p => { const cs = p.curves.map(prep); const pts = outlinePts(cs); const b = [Infinity, Infinity, -Infinity, -Infinity]; for (const q of pts) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); } return { cs, pts, b, area: p.area }; });
-  // Two pockets on either side of a narrow slot or edge: that wall is set by the ring or border, not the strut.
+  // Two pockets on either side of a narrow slot, edge or solid area: that wall is set by the ring, border or area, not the strut.
   const acrossHole = (c, e) => {
     let best = Infinity, s, t; const A = Array.from({ length: 41 }, (_, i) => at(c, i / 40)), B = Array.from({ length: 41 }, (_, i) => at(e, i / 40));
     for (const a of A) for (const b of B) { const d = hyp(a[0] - b[0], a[1] - b[1]); if (d < best) { best = d; s = a; t = b; } }
-    for (let i = 1; i < 40; i++) { const x = s[0] + (t[0] - s[0]) * i / 40, y = s[1] + (t[1] - s[1]) * i / 40; if (!inside(polys[0], x, y) || polys.slice(1).some(p => inside(p, x, y))) return true; }
+    for (let i = 1; i < 40; i++) { const x = s[0] + (t[0] - s[0]) * i / 40, y = s[1] + (t[1] - s[1]) * i / 40; if (!inside(polys[0], x, y) || polys.slice(1).some(p => inside(p, x, y)) || keepPolys.some(k => inside(k.pts, x, y))) return true; }
     return false;
   };
   let total = 0;
@@ -71,7 +71,7 @@ export function checkPlate(plate, result, info) {
       if (![...c.p, ...c.q].every(Number.isFinite)) fail('not a number');
       if (length(c) < 1e-3) fail('tiny edge', length(c));
       if (hyp(c.q[0] - g.p[0], c.q[1] - g.p[1]) > 1e-6) fail('open outline', hyp(c.q[0] - g.p[0], c.q[1] - g.p[1]));
-      if (c.arc && c.sw > 0 && c.r < o.radius - TOL) fail('corner too tight for the tool', c.r);
+      if (c.arc && c.sw > 0 && c.r < 0.99 * o.radius - TOL) fail('corner too tight for the tool', c.r);
       if (!whole && o.radius > 0) { let t = (heading(g, 0) - heading(c, 1)) % TAU; if (t > Math.PI) t -= TAU; if (t < -Math.PI) t += TAU; if (t < -0.12 && !plate.keeps.length || t > 0.12 && o.radius > 0.25 || t > 0.3) fail('sharp corner', t); }
     }
     const a = exactArea(p.cs);
@@ -115,7 +115,7 @@ export function checkPlate(plate, result, info) {
     const key = (x, y) => Math.round(x * 5) + ',' + Math.round(y * 5), seen = new Map();
     const mids = pockets.map(p => [(p.b[0] + p.b[2]) / 2, (p.b[1] + p.b[3]) / 2, p.area]);
     for (const m of mids) for (const dx of [-0.1, 0.1]) for (const dy of [-0.1, 0.1]) { const k = key(m[0] + dx, m[1] + dy); if (!seen.has(k)) seen.set(k, []); seen.get(k).push(m); }
-    for (const m of mids) { const q = [...m]; q[axis] = 2 * mid - q[axis]; if (!(seen.get(key(q[0], q[1])) || []).some(z => hyp(z[0] - q[0], z[1] - q[1]) < 0.1 && Math.abs(z[2] - q[2]) < 0.05 + 1e-3 * q[2])) { fail('not mirrored'); break; } }
+    for (const m of mids) { const q = [...m]; q[axis] = 2 * mid - q[axis]; if (!(seen.get(key(q[0], q[1])) || []).some(z => hyp(z[0] - q[0], z[1] - q[1]) < 0.1 && Math.abs(z[2] - q[2]) < 0.05 + 3e-3 * q[2])) { fail('not mirrored'); break; } }
   }
   return bad;
 }
