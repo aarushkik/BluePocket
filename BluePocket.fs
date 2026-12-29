@@ -2697,13 +2697,19 @@ function bpJoinCells(items is array, plate is map, o is map, full is number) ret
                 const cells = o.pattern == "SPOKES" ? bpJoinSectors(item.cell, small.cell, plate) : bpJoinPolys(item.cell, small.cell, plate);
                 if (size(cells) != 1)
                     continue;
-                const made = bpMake(cells[0], plate, o);
-                var more = made.area - item.area - small.area;
                 // Two empty outer sectors may join up to match the one inside them, which can then take both.
-                if (o.pattern == "SPOKES" && made.area == 0)
+                const empty = o.pattern == "SPOKES" && small.area == 0 && item.area == 0;
+                if (empty)
+                {
+                    var matched = false;
                     for (var k in kept)
-                        if (k.area > 0 && size(bpJoinSectors(k.cell, cells[0], plate)) == 1)
-                            more = 1e-6;
+                        if (k.area > 0 && !matched)
+                            matched = size(bpJoinSectors(k.cell, cells[0], plate)) == 1;
+                    if (!matched)
+                        continue;
+                }
+                const made = bpMake(cells[0], plate, o);
+                const more = empty ? made.area + 1e-6 : made.area - item.area - small.area;
                 if (more > gain && made.failed <= item.failed + small.failed && made.area < max(2.4 * full, item.area * 1.3))
                 {
                     gain = more;
@@ -2730,8 +2736,7 @@ function bpJoinSectors(a is map, b is map, plate is map) returns array
     {
         const s = k[0];
         const t = k[1];
-        const turn = bpWrap(t[0] - s[0] - s[1] + 1e-6);
-        if (abs(s[2] - t[2]) < 1e-6 && abs(s[3] - t[3]) < 1e-6 && turn < 2e-6 && s[1] + t[1] < 2.2)
+        if (abs(s[2] - t[2]) < 1e-6 && abs(s[3] - t[3]) < 1e-6 && s[1] + t[1] < 2.2 && bpWrap(t[0] - s[0] - s[1] + 1e-6) < 2e-6)
             return bpPlaceSector([], plate, s[0], s[1] + t[1], s[2], s[3]);
         if (abs(s[3] - t[2]) < 1e-6 && abs(s[1] - t[1]) < 1e-6 && bpWrap(t[0] - s[0] + 1e-6) < 2e-6)
             return bpPlaceSector([], plate, s[0], s[1], s[2], t[3]);
