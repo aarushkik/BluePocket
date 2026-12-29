@@ -723,7 +723,7 @@ function bpGrow(loop is array, r is number) returns map
 {
     var parts = [];
     for (var c in loop)
-        if (c.len > 0.01 || (c.arc && abs(c.sw) > 3))
+        if (c.len > 0.01 || (c.arc && abs(c.sw) > 0.1))
             parts = append(parts, c);
     const n = size(parts);
     var body = [];
@@ -777,7 +777,7 @@ function bpGrow(loop is array, r is number) returns map
         const b = body[i];
         const g = body[(i + 1) % n];
         // An arc around a sharp corner of the clearance itself shrinks to a point.
-        const point = b.arc && abs(b.x1 - b.x0) + abs(b.y1 - b.y0) < 3e-3 && parts[i].len < 7 * r + 0.01 && parts[i].sw < 0 && parts[i].r < r + 2e-3;
+        const point = b.arc && abs(b.x1 - b.x0) + abs(b.y1 - b.y0) < 3e-3 && parts[i].len < 7 * r + 0.01 && parts[i].sw < 0 && parts[i].r < r + 3e-3;
         if (point && corner[i] == undefined)
         {
             body[(i + 1) % n].x0 = b.x0;
