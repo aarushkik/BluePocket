@@ -88,7 +88,7 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
                 annotation { "Name" : "Connect holes to each other", "Default" : false }
                 definition.connect is boolean;
             }
-            if (definition.connect || definition.pattern == PocketPattern.FRAME)
+            if (definition.pattern == PocketPattern.FRAME || definition.connect)
             {
                 annotation { "Name" : "Longest hole-to-hole strut", "Description" : "0 means no limit." }
                 isLength(definition.connectMax, { (millimeter) : [0, 0, 5000], (inch) : 0 } as LengthBoundSpec);
@@ -228,7 +228,7 @@ function bpOptions(definition is map) returns map
             "strut" : definition.ownWidth ? definition.strut / millimeter : widths[0],
             "strutsPerHole" : definition.pattern == PocketPattern.CIRCLE ? 3 : definition.strutsPerHole,
             "connect" : definition.pattern != PocketPattern.FRAME && definition.connect,
-            "connectMax" : (definition.connect || definition.pattern == PocketPattern.FRAME) ? definition.connectMax / millimeter : 0,
+            "connectMax" : (definition.pattern == PocketPattern.FRAME || definition.connect) ? definition.connectMax / millimeter : 0,
             "symmetry" : symmetries[definition.symmetry], "layouts" : definition.layouts,
             "seed" : (definition.pattern == PocketPattern.VORONOI || definition.pattern == PocketPattern.TRIANGLE) ? definition.seed : 7,
             "relax" : definition.pattern == PocketPattern.VORONOI ? definition.relax : 0,
