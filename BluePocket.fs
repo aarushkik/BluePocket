@@ -2989,7 +2989,28 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
                 return [];
         }
     }
-    return size(poly) > 2 ? bpTidy(poly) : [];
+    if (size(poly) < 3)
+        return [];
+    poly = bpTidy(poly);
+    // On a mirror line both halves must match: keep what the region and its mirror image share.
+    for (var axis in [0, 1])
+    {
+        const mid = axis == 0 ? plate.mx : plate.my;
+        if (!(axis == 0 ? plate.sx : plate.sy) || spot[axis] != mid)
+            continue;
+        const half = poly;
+        for (var k = 0; k < size(half) && size(poly) > 2; k += 1)
+        {
+            var g = half[(k + 1) % size(half)];
+            var h = half[k];
+            g[axis] = 2 * mid - g[axis];
+            h[axis] = 2 * mid - h[axis];
+            const len = sqrt((h[0] - g[0]) * (h[0] - g[0]) + (h[1] - g[1]) * (h[1] - g[1]));
+            if (len > 1e-6)
+                poly = bpClip(poly, g[0], g[1], (h[1] - g[1]) / len, (g[0] - h[0]) / len);
+        }
+    }
+    return size(poly) > 2 ? poly : [];
 }
 
 // How far a point is outside a box.
