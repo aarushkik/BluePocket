@@ -2802,6 +2802,12 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
             points = append(points, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
             points = append(points, [(a[0] + mid[0]) / 2, (a[1] + mid[1]) / 2]);
         }
+        // The two most open points of the cell are enough to climb from.
+        var top = [undefined, undefined];
+        var room = [-0.5 * o.rib, -0.5 * o.rib];
+        const reach = o.size + o.rib;
+        const walls = bpNearby(plate.field.walls, mid, reach, 0);
+        const near = bpNearby(cut, mid, reach, o.rib);
         for (var q in points)
         {
             var x = q[0];
@@ -2810,9 +2816,25 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 x = abs(x - plate.mx) < 0.3 * least ? plate.mx : plate.mx + abs(x - plate.mx);
             if (plate.sy)
                 y = abs(y - plate.my) < 0.3 * least ? plate.my : plate.my + abs(y - plate.my);
-            if (bpGap2(starts, x, y) > 0.01 * o.size * o.size && bpTurns(plate.solid, x, y) == 1)
-                starts = append(starts, [x, y]);
+            // (The walls and pockets near the cell are only those near its mirror image if it is one.)
+            const same = abs(x - q[0]) + abs(y - q[1]) < 0.7 * least;
+            const r = same ? bpFreeRoom(plate, walls, near, o, x, y, even) : -1e9;
+            if (r <= room[1] || bpGap2(starts, x, y) < 0.01 * o.size * o.size || bpTurns(plate.solid, x, y) != 1)
+                continue;
+            if (r > room[0])
+            {
+                top = [[x, y], top[0]];
+                room = [r, room[0]];
+            }
+            else
+            {
+                top[1] = [x, y];
+                room[1] = r;
+            }
         }
+        for (var q in top)
+            if (q != undefined)
+                starts = append(starts, q);
     }
     var spots = [];
     for (var q in starts)
@@ -2936,6 +2958,17 @@ function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns
         }
     }
     return size(poly) > 2 ? bpTidy(poly) : [];
+}
+
+// The walls or pockets that reach within `reach` of a point.
+function bpNearby(things is array, at is array, reach is number, gap is number) returns array
+{
+    const around = [at[0] - reach, at[1] - reach, at[0] + reach, at[1] + reach];
+    var out = [];
+    for (var t in things)
+        if (!bpApart(t.bounds, around, gap))
+            out = append(out, t);
+    return out;
 }
 
 // Moves a circle uphill from (x, y) to where it can be largest, clear of everything: [x, y, radius].
