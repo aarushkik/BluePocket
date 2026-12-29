@@ -1726,9 +1726,8 @@ function bpGridCells(plate is map, o is map, layout is number) returns array
                 poly = [[x + stepX, y], [x, y + stepX], [x - stepX, y], [x, y - stepX]];
             else
             {
-                // Rows of triangles between y and y + stepY, pointing up and down in turn. The row
-                // below the middle line mirrors the row above it.
-                const up = flip == (j < 0);
+                // Rows of triangles between y and y + stepY, pointing up and down in turn, side against side.
+                const up = !flip;
                 poly = up ? [[x - stepX, y], [x + stepX, y], [x, y + stepY]] : [[x + stepX, y + stepY], [x - stepX, y + stepY], [x, y]];
                 y = y + stepY / 2;
             }
