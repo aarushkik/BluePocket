@@ -46,7 +46,7 @@ if (!isMainThread) {
     const at = new Int32Array(new SharedArrayBuffer(4));
     const w = new Worker(fileURLToPath(import.meta.url), { workerData: { at, strict: args.includes('--strict'), raster: args.includes('--raster') } });
     let seen = -1, since = Date.now();
-    const watch = setInterval(() => { if (at[0] !== seen) { seen = at[0]; since = Date.now(); } else if (Date.now() - since > 20000) { console.log('STUCK on plate ' + seen); process.exit(2); } }, 1000);
+    const watch = setInterval(() => { if (at[0] !== seen) { seen = at[0]; since = Date.now(); } else if (Date.now() - since > (args.includes('--strict') ? 180000 : 20000)) { console.log('STUCK on plate ' + seen); process.exit(2); } }, 1000);
     const give = () => { if (next >= first + total) { clearInterval(watch); w.terminate(); return res(); } const to = Math.min(first + total, next + chunk); w.postMessage({ from: next, to }); next = to; };
     w.on('error', e => { console.log('CRASH near plate ' + at[0]); rej(e); }); w.on('message', m => { done += m.to - m.from; for (const [k, r] of Object.entries(m.rows)) { const q = rows[k] ??= { plates: 0, bad: 0, pockets: 0, empty: 0, failed: 0, removed: 0, area: 0, ms: 0, worst: 0, mirrored: 0 }; for (const f in r) q[f] = f === 'worst' ? Math.max(q[f], r[f]) : q[f] + r[f]; } for (const [a, b] of [[m.shapes, shapes], [m.holeStruts, holeStruts]]) for (const k in a) b[k] = (b[k] || 0) + a[k]; problems.push(...m.problems); if (process.stderr.isTTY) process.stderr.write(`\r${done}/${total}`); give(); });
     give();

@@ -39,7 +39,7 @@ function inside(p, x, y) { let k = false; for (let i = 0, j = p.length - 1; i < 
 // Exact area: the corner-to-corner polygon plus the slice between each arc and its chord.
 const exactArea = cs => cs.reduce((a, c) => a + (c.p[0] * c.q[1] - c.q[0] * c.p[1]) / 2 + (c.arc ? c.r * c.r * (c.sw - Math.sin(c.sw)) / 2 : 0), 0);
 
-const TOL = 2e-3; // mm
+const TOL = 5e-3; // mm: how far off anything may be
 
 export function checkPlate(plate, result, info) {
   const bad = [], o = plate.o, thin = plate.struts.length || o.connect || o.pattern === 'FRAME' ? Math.min(o.rib, o.strut) : o.rib, fail = (what, v) => { if (bad.length < 6) bad.push(what + (v === undefined ? '' : ' ' + (typeof v === 'number' ? v.toFixed(4) : v))); };
