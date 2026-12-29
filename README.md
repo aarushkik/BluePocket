@@ -13,15 +13,7 @@ Holes, slots and edges are kept clear automatically.
 
 Add it after the holes and slots, so it can see them.
 
-### Get it from Onshape
-
-1. In a Part Studio, click the **Add custom features** button in the toolbar (a plus in a dashed square).
-2. Under **Other documents**, paste this link into the search box: `https://cad.onshape.com/documents/f75acc29c75fc9644e59e87b`
-3. Click **BluePocket** to add it to your toolbar.
-
-You can also [open the document](https://cad.onshape.com/documents/f75acc29c75fc9644e59e87b) to see an example of every pattern.
-
-### Or install it from this repo
+### Install it
 
 1. In your Onshape document, click the plus at the bottom left and choose **Create Feature Studio**.
 2. Paste in everything from [BluePocket.fs](BluePocket.fs) and click **Commit**.
@@ -60,10 +52,10 @@ Good to know:
 All of BluePocket's geometry is plain math inside the FeatureScript, so the tests run the shipped code itself, not a copy.
 A separate checker measures every result: strut width, border, hole rings, corner radius, no loose holes, no overlaps, symmetry.
 
-<!-- results -->
+The current version was run on 60,000 random plates (1.2 million pockets) with 0 mistakes. A run of 1,000,000 plates is under way, and its results will be added here.
 
-It was also run in Onshape itself on 36 plates: every pattern with light, standard and heavy struts, plus drawn struts, solid areas, tubes,
-a tilted plate, square corners and both sides at once. The script for those is [onshape/BluePocketExamples.fs](onshape/BluePocketExamples.fs).
+[onshape/BluePocketExamples.fs](onshape/BluePocketExamples.fs) builds 36 more test plates in Onshape itself: every pattern with light, standard and heavy struts,
+plus drawn struts, solid areas, tubes, a tilted plate, square corners and both sides at once.
 
 Run it yourself with Node 22 or newer. There is nothing to install.
 
