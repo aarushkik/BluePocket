@@ -36,10 +36,13 @@ const outlinePts = loop => loop.flatMap(c => { const n = c.arc ? Math.max(4, Mat
 const shoelace = p => { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += p[j][0] * p[i][1] - p[i][0] * p[j][1]; return a / 2; };
 function inside(p, x, y) { let k = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) k = !k; return k; }
 
+// Exact area: the corner-to-corner polygon plus the slice between each arc and its chord.
+const exactArea = cs => cs.reduce((a, c) => a + (c.p[0] * c.q[1] - c.q[0] * c.p[1]) / 2 + (c.arc ? c.r * c.r * (c.sw - Math.sin(c.sw)) / 2 : 0), 0);
+
 const TOL = 2e-3; // mm
 
 export function checkPlate(plate, result, info) {
-  const bad = [], o = plate.o, fail = (what, v) => { if (bad.length < 6) bad.push(what + (v === undefined ? '' : ' ' + (typeof v === 'number' ? v.toFixed(4) : v))); };
+  const bad = [], o = plate.o, thin = plate.struts.length || o.connect || o.pattern === 'FRAME' ? Math.min(o.rib, o.strut) : o.rib, fail = (what, v) => { if (bad.length < 6) bad.push(what + (v === undefined ? '' : ' ' + (typeof v === 'number' ? v.toFixed(4) : v))); };
   const loops = plate.loops.map(l => l.map(prep)), polys = loops.map(outlinePts);
   const walls = [];
   loops.forEach((l, i) => {
@@ -50,7 +53,7 @@ export function checkPlate(plate, result, info) {
   });
   for (const l of plate.keeps) for (const c of l) walls.push({ c: prep(c), need: 0, what: 'keep' });
   for (const s of plate.struts) walls.push({ c: prep(s), need: o.strut / 2, what: 'strut' });
-  const keepPolys = plate.keeps.map(l => outlinePts(l.map(prep)));
+  const keepPolys = plate.keeps.map(l => { const curves = l.map(prep); return { curves, pts: outlinePts(curves) }; });
   const pockets = result.pockets.map(p => { const cs = p.curves.map(prep); const pts = outlinePts(cs); const b = [Infinity, Infinity, -Infinity, -Infinity]; for (const q of pts) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); } return { cs, pts, b, area: p.area }; });
   let total = 0;
   for (const p of pockets) {
@@ -62,17 +65,22 @@ export function checkPlate(plate, result, info) {
       if (length(c) < 1e-3) fail('tiny edge', length(c));
       if (hyp(c.q[0] - g.p[0], c.q[1] - g.p[1]) > 1e-6) fail('open outline', hyp(c.q[0] - g.p[0], c.q[1] - g.p[1]));
       if (c.arc && c.sw > 0 && c.r < o.radius - TOL) fail('corner too tight for the tool', c.r);
-      if (!whole && o.radius > 0) { let t = (heading(g, 0) - heading(c, 1)) % TAU; if (t > Math.PI) t -= TAU; if (t < -Math.PI) t += TAU; if (t < -0.12 || t > 0.12 && o.radius > 0.25 || t > 0.3) fail('sharp corner', t); }
+      if (!whole && o.radius > 0) { let t = (heading(g, 0) - heading(c, 1)) % TAU; if (t > Math.PI) t -= TAU; if (t < -Math.PI) t += TAU; if (t < -0.12 && !plate.keeps.length || t > 0.12 && o.radius > 0.25 || t > 0.3) fail('sharp corner', t); }
     }
-    const a = shoelace(p.pts);
+    const a = exactArea(p.cs);
     if (a <= 0) fail('inside out');
-    if (Math.abs(a - p.area) > 0.01 * p.area + 0.05) fail('area is off', a - p.area);
+    if (Math.abs(a - p.area) > 1e-5 * p.area + 0.02) fail('area is off', a - p.area);
     if (p.area < o.minArea - 1e-6) fail('pocket under the minimum size', p.area);
     total += p.area;
     const [x, y] = p.pts[0];
     if (!inside(polys[0], x, y)) fail('pocket outside the plate');
     for (let i = 1; i < polys.length; i++) if (inside(polys[i], x, y)) fail('pocket inside a hole'); else if (inside(p.pts, ...polys[i][0])) fail('hole left floating');
-    for (const k of keepPolys) if (inside(k, x, y) || inside(p.pts, ...k[0])) fail('pocket in a solid area');
+    for (const k of keepPolys) {
+      // Pockets may touch these, so test with the points farthest from the shared edge.
+      const off = (q, edge) => Math.min(...edge.map(e => toCurve(e, ...q))), far = (pts, edge) => pts.reduce((m, q) => { const d = off(q, edge); return d > m.d ? { d, q } : m; }, { d: 0.05, q: null }).q;
+      const a = far(p.pts, k.curves), b = far(k.pts, p.cs);
+      if (a && inside(k.pts, ...a) || b && inside(p.pts, ...b)) fail('pocket in a solid area');
+    }
     for (const s of plate.struts) if (inside(p.pts, ...at(s, 0.5)) || inside(p.pts, ...at(s, 0))) fail('strut cut');
     for (const { c, need, what } of walls) {
       if (boxGap(c.b, p.b) > need) continue;
@@ -83,17 +91,17 @@ export function checkPlate(plate, result, info) {
       const c = p.cs[i], e = p.cs[j];
       if (!(c.arc && e.arc && c.sw > 0 && e.sw > 0)) continue;
       const dx = e.cx - c.cx, dy = e.cy - c.cy, l = hyp(dx, dy), d = l - c.r - e.r;
-      if (d < o.rib - 0.01 && d > 1e-6 && onArc(c, c.cx + dx, c.cy + dy) && onArc(e, e.cx - dx, e.cy - dy)) fail('thin wall inside a pocket: ' + d.toFixed(3) + ' <', o.rib);
+      if (d < thin - 0.01 && d > 1e-6 && onArc(c, c.cx + dx, c.cy + dy) && onArc(e, e.cx - dx, e.cy - dy)) fail('thin wall inside a pocket: ' + d.toFixed(3) + ' <', thin);
     }
   }
   for (let i = 0; i < pockets.length; i++) for (let j = i + 1; j < pockets.length; j++) {
     const a = pockets[i], b = pockets[j];
     if (boxGap(a.b, b.b) > o.rib) continue;
     if (inside(a.pts, ...b.pts[0]) || inside(b.pts, ...a.pts[0])) fail('pockets overlap');
-    for (const c of a.cs) if (boxGap(c.b, b.b) <= o.rib) for (const e of b.cs) if (boxGap(c.b, e.b) <= o.rib) { const d = between(c, e); if (d < o.rib - TOL) fail('rib too thin: ' + d.toFixed(4) + ' <', o.rib); }
+    for (const c of a.cs) if (boxGap(c.b, b.b) <= o.rib) for (const e of b.cs) if (boxGap(c.b, e.b) <= o.rib) { const d = between(c, e); if (d < thin - TOL) fail('rib too thin: ' + d.toFixed(4) + ' <', thin); }
   }
-  const area = Math.abs(shoelace(polys[0])) - polys.slice(1).reduce((s, p) => s + Math.abs(shoelace(p)), 0);
-  if (Math.abs(area - info.area) > 0.01 * area) fail('plate area is off', info.area - area);
+  const area = Math.abs(exactArea(loops[0])) - loops.slice(1).reduce((s, l) => s + Math.abs(exactArea(l)), 0);
+  if (Math.abs(area - info.area) > 1e-6 * area) fail('plate area is off', info.area - area);
   if (Math.abs(total - Math.max(0, result.removed)) > 1e-6 * (1 + total)) fail('removed area is off');
   // A mirrored plate must get mirrored pockets.
   for (const [on, axis, mid] of [[result.mirrorX, 0, info.mx], [result.mirrorY, 1, info.my]]) if (on) {

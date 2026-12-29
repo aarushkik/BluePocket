@@ -771,9 +771,18 @@ function bpGrow(loop is array, r is number) returns map
     {
         const b = body[i];
         const g = body[(i + 1) % n];
-        out = append(out, b.arc ? bpArc3(b.x0, b.y0, b.xm, b.ym, b.x1, b.y1) : bpSeg(b.x0, b.y0, b.x1, b.y1));
+        // An arc around a sharp corner of the clearance itself shrinks to a point.
+        const point = b.arc && abs(b.x1 - b.x0) + abs(b.y1 - b.y0) < 3e-3 && parts[i].len < 7 * r + 0.01 && parts[i].sw < 0 && parts[i].r < r + 2e-3;
+        if (point && corner[i] == undefined)
+        {
+            body[(i + 1) % n].x0 = b.x0;
+            body[(i + 1) % n].y0 = b.y0;
+            continue;
+        }
+        if (!point)
+            out = append(out, b.arc ? bpArc3(b.x0, b.y0, b.xm, b.ym, b.x1, b.y1) : bpSeg(b.x0, b.y0, b.x1, b.y1));
         if (corner[i] != undefined)
-            out = append(out, bpArc3(b.x1, b.y1, corner[i][0], corner[i][1], g.x0, g.y0));
+            out = append(out, bpArc3(point ? b.x0 : b.x1, point ? b.y0 : b.y1, corner[i][0], corner[i][1], g.x0, g.y0));
     }
     return { "ok" : true, "curves" : out, "area" : bpArea(out) };
 }
@@ -887,7 +896,7 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
                 strutted = append(strutted, [x, y]);
             }
             if (size(added) == 0)
-                added = bpNecks(loops, o.radius, o.rib);
+                added = bpNecks(loops, o.radius, min(o.rib, o.strut));
             if (size(added) == 0)
                 done = true;
             for (var s in added)

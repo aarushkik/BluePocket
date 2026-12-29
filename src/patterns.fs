@@ -610,7 +610,7 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
         }
     // Slide the free nodes toward the middle of their neighbors, which evens the triangles out.
     var mesh = bpMesh(nodes);
-    for (var pass = 0; pass < 2; pass += 1)
+    for (var pass = 0; pass < 4; pass += 1)
     {
         var sum = [];
         for (var p in nodes)
@@ -634,7 +634,7 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
         mesh = bpMesh(nodes);
     }
     var cells = [];
-    for (var poly in bpOpenUp(nodes, mesh, 0.6))
+    for (var poly in bpOpenUp(nodes, mesh, 0.66))
     {
         const c = bpCentroid(poly);
         cells = bpPlace(cells, plate, poly, [], c[0], c[1]);
