@@ -39,7 +39,7 @@ You can also [open the document](https://cad.onshape.com/documents/f75acc29c75fc
 The rest is tucked away in three groups:
 
 - **More struts:** struts per hole, struts from hole to hole, your own struts from sketch lines and arcs, and sketch areas to keep solid.
-- **Layout:** try several layouts and keep the lightest, symmetry, rotation, and options for Voronoi and Spokes.
+- **Layout:** try several layouts and keep the lightest, symmetry, rotation, and options for Voronoi, Spokes and Round holes.
 - **Limits:** the smallest pocket worth cutting, and which holes count as large cutouts.
 
 ![Strut options](docs/struts.svg)
@@ -48,7 +48,9 @@ Good to know:
 
 - **Triangles** runs struts from hole to hole. **Isogrid** is an even grid of triangles.
 - If the plate is symmetric, the pockets are too.
-- Near edges, corners and holes the pattern adapts: a cell too small to cut is given to its neighbors instead of being left solid.
+- Near edges, corners and holes the pattern adapts: a cell too small to cut is given to its neighbors, and leftover solid spots get their own pocket if one fits.
+- **Round holes** along an edge become smooth rounded shapes that follow it. Turn off **Fit holes to edges** under Layout to keep every hole a circle.
+- If the pocket size is too small for your struts and corners, BluePocket raises it to one that works and tells you.
 - Every inside corner is at least the corner radius, so set it to your end mill's radius or more.
 - BluePocket only sees holes that reach the face you pick. If a hole is wider on one side (a countersink), pick that side.
 - **It doesn't check strength.** Pocketing makes a part weaker, so check anything that carries a load.
