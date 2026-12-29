@@ -1078,6 +1078,23 @@ function bpNecks(loops is array, r is number, rib is number) returns array
     return struts;
 }
 
+// The struts plus the mirror image of each one that has none yet.
+function bpMirrorStruts(struts is array, axis is number, mid is number) returns array
+{
+    var out = struts;
+    for (var s in struts)
+    {
+        const m = axis == 0 ? bpSeg(2 * mid - s.x0, s.y0, 2 * mid - s.x1, s.y1) : bpSeg(s.x0, 2 * mid - s.y0, s.x1, 2 * mid - s.y1);
+        var found = false;
+        for (var t in struts)
+            if (abs(t.x0 + t.x1 - m.x0 - m.x1) + abs(t.y0 + t.y1 - m.y0 - m.y1) < 0.05 && abs(t.ux * m.uy - t.uy * m.ux) < 0.01)
+                found = true;
+        if (!found)
+            out = append(out, m);
+    }
+    return out;
+}
+
 // Directions (angles) for `count` struts out of a hole at (x, y) inside a cell: toward the cell's
 // corners when they are spread well enough round it, else evenly spaced from `start`.
 function bpStrutAngles(edges is array, x is number, y is number, count is number, start is number, even is boolean) returns array
@@ -1127,7 +1144,7 @@ function bpGrow(loop is array, r is number) returns map
 {
     var parts = [];
     for (var c in loop)
-        if (c.len > 0.01 || (c.arc && abs(c.sw) > 0.1 && r > 5e-3))
+        if (c.len > 0.005 || (c.arc && abs(c.sw) > 0.1 && r > 5e-3))
             parts = append(parts, c);
     const n = size(parts);
     var body = [];
@@ -1310,6 +1327,10 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
                 added = bpNecks(loops, o.radius, plate.thin);
             if (size(added) == 0)
                 done = true;
+            if (cell.onX)
+                added = bpMirrorStruts(added, 0, cell.x);
+            if (cell.onY)
+                added = bpMirrorStruts(added, 1, cell.y);
             for (var i = 0; i < size(added); i += 1)
                 field = bpAddStrut(field, added[i], o.rib / 2 + o.radius + 1e-4 * (1 + (i + 5 * pass) % 13));
         }
@@ -1318,6 +1339,7 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
     }
     var pockets = [];
     var failed = 0;
+    var closeCall = false;
     for (var loop in loops)
     {
         const g = bpGrow(loop, o.radius);
@@ -1328,6 +1350,17 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
         }
         else if (g.area >= o.minArea)
             pockets = append(pockets, { "curves" : g.curves, "area" : g.area });
+        else if ((cell.onX || cell.onY) && g.area > 0.99 * o.minArea - 0.05)
+            closeCall = true;
+    }
+    if (closeCall)
+    {
+        // A pocket just under the smallest size may have a mirror twin just over it: leave out both.
+        var clear = [];
+        for (var p in pockets)
+            if (p.area > 1.01 * o.minArea + 0.05)
+                clear = append(clear, p);
+        pockets = clear;
     }
     return { "pockets" : pockets, "failed" : failed };
 }
@@ -2315,11 +2348,18 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
                 if (before && !after)
                     p = append(p, c);
             }
-            var convex = true;
+            var fits = true;
             for (var k = 0; k < size(p); k += 1)
                 if (bpAngle(p, k) < 1e-3)
-                    convex = false;
-            if (convex)
+                    fits = false;
+            if (fits && size(p) > size(q.ids))
+            {
+                var others = out;
+                for (var j = i + 1; j < size(polys); j += 1)
+                    others = append(others, polys[j].p);
+                fits = bpIsFree(plate, others, p);
+            }
+            if (fits)
             {
                 best = p;
                 reached = reach;
