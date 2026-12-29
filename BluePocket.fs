@@ -169,6 +169,7 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
         var sketches = [];
         var pocketCount = 0;
         var skipped = 0;
+        var raised = 0;
         for (var i = 0; i < size(jobs); i += 1)
         {
             const job = jobs[i];
@@ -182,6 +183,7 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             }
             pocketCount += size(job.pockets);
             skipped += job.failed;
+            raised = max(raised, job.raised);
             if (size(regions) == 0)
                 continue;
             const toolId = id + ("tool" ~ i);
@@ -195,7 +197,7 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             tools = append(tools, { "tools" : made, "part" : job.part });
         }
         if (pocketCount == 0)
-            throw regenError("No pockets fit. Try lighter struts, a different pocket size, or a smaller Smallest pocket under Limits.", ["size", "strutSize"]);
+            throw regenError("No pockets fit on this face. Try lighter struts, or a smaller Smallest pocket under Limits.", ["size", "strutSize"]);
         for (var i = 0; i < size(tools); i += 1)
             opBoolean(context, id + ("cut" ~ i), { "tools" : tools[i].tools, "targets" : tools[i].part,
                         "operationType" : BooleanOperationType.SUBTRACTION });
@@ -210,6 +212,8 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             roundToPrecision(100 * (1 - volumeAfter / volumeBefore), 1) ~ "% lighter.";
         if (skipped > 0)
             message = message ~ " " ~ skipped ~ " left solid because no clean pocket fit there.";
+        if (raised > 0)
+            message = message ~ " Pocket size raised to " ~ roundToPrecision(raised, 1) ~ " mm, because smaller pockets don't fit between these struts.";
         reportFeatureInfo(context, id, message);
     });
 
@@ -297,7 +301,7 @@ function bpPlanFace(context is Context, face is Query, definition is map, option
     if (result.error != "")
         throw regenError(result.error, ["size"]);
     return { "part" : part, "plane" : fp, "pockets" : result.pockets, "failed" : result.failed,
-            "depth" : bpDepthOf(context, face, part, fp, definition) };
+            "raised" : result.size > 1.01 * o.size ? result.size : 0, "depth" : bpDepthOf(context, face, part, fp, definition) };
 }
 
 // How deep to cut.
@@ -2693,8 +2697,7 @@ function bpMake(cell is map, plate is map, o is map) returns map
         // (0.87 is the area of a regular cell of size 1: a larger one has been stretched to the border.)
         if (round < 0.97 * BP_TAU / 2 * even * even || bpPolyArea(cell.poly) > 0.88 * o.size * o.size)
         {
-            var near = plate;
-            near.field = plate.soft;
+            const near = { "field" : plate.soft, "bounds" : plate.bounds, "solid" : plate.solid, "thin" : plate.thin };
             var smooth = o;
             smooth.radius = plate.softer;
             const other = bpCellPockets(cell, near, smooth);

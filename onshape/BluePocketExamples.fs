@@ -64,7 +64,7 @@ export const bluePocketExamples = defineFeature(function(context is Context, id 
             const strutSizes = [StrutSize.STANDARD, StrutSize.LIGHT, StrutSize.HEAVY];
             bluePocket(context, pid + "pocket", { "faces" : qCapEntity(pid + "plate", CapType.END, EntityType.FACE), "pattern" : pattern,
                         "size" : 32 * millimeter, "strutSize" : strutSizes[kind % 3], "depthType" : kind == 2 ? PocketDepth.BLIND : PocketDepth.THROUGH,
-                        "depth" : 3 * millimeter, "strutsPerHole" : 3, "connect" : kind == 1, "connectMax" : 0 * millimeter, "drawn" : qNothing(),
+                        "depth" : 3 * millimeter, "fitted" : true, "strutsPerHole" : 3, "connect" : kind == 1, "connectMax" : 0 * millimeter, "drawn" : qNothing(),
                         "ownWidth" : false, "keep" : qNothing(), "layouts" : 1, "seed" : 7, "relax" : 1, "spokes" : 0, "center" : qNothing(),
                         "symmetry" : PocketSymmetry.AUTO, "align" : true, "angle" : 0 * degree, "minArea" : 60, "bigHole" : 40 * millimeter });
         }
@@ -119,7 +119,7 @@ function bpSpecial(context is Context, id is Id, n is number, cut is boolean)
     bluePocket(context, id + "pocket", { "faces" : faces, "pattern" : patterns[n], "size" : 32 * mm,
                 "strutSize" : n == 5 ? StrutSize.CUSTOM : StrutSize.STANDARD, "rib" : 4 * mm, "margin" : 6 * mm, "ring" : 3 * mm, "radius" : 0 * mm,
                 "depthType" : n == 6 ? PocketDepth.BLIND : (n == 8 ? PocketDepth.ALL : PocketDepth.THROUGH), "depth" : 2 * mm,
-                "strutsPerHole" : 4, "connect" : false, "connectMax" : 0 * mm, "drawn" : n < 2 ? qCreatedBy(id + "extra", EntityType.EDGE) : qNothing(),
+                "fitted" : true, "strutsPerHole" : 4, "connect" : false, "connectMax" : 0 * mm, "drawn" : n < 2 ? qCreatedBy(id + "extra", EntityType.EDGE) : qNothing(),
                 "ownWidth" : n < 2, "strut" : 8 * mm, "keep" : n == 2 ? qSketchRegion(id + "extra") : qNothing(), "layouts" : 4, "seed" : 7, "relax" : 1,
                 "spokes" : 7, "center" : n == 7 ? qCreatedBy(id + "nothing", EntityType.VERTEX) : qNothing(),
                 "symmetry" : PocketSymmetry.AUTO, "align" : true, "angle" : (n == 8 ? 15 : 0) * degree, "minArea" : 60, "bigHole" : 40 * mm });
