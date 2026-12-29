@@ -55,7 +55,7 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
         else
             holes = append(holes, { "x" : (b[0] + b[2]) / 2, "y" : (b[1] + b[3]) / 2, "r" : wide / 2, "big" : big, "loop" : loop });
         field = bpAddLoop(field, loop, (isOuter || big ? o.margin : o.ring) + o.radius);
-        for (var c in loop)
+        for (var c in bpWeld(loop))
             solid = append(solid, c);
     }
     var extra = struts;
@@ -63,7 +63,7 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     {
         const loop = bpArea(raw) < 0 ? raw : bpFlip(raw);
         field = bpAddLoop(field, loop, o.radius);
-        for (var c in loop)
+        for (var c in bpWeld(loop))
         {
             solid = append(solid, c);
             extra = append(extra, c);
@@ -83,9 +83,24 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
             all = append(all, s);
     // The thinnest a wall between two pockets may be.
     plate.thin = size(all) > 0 ? min(o.rib, o.strut) : o.rib;
-    for (var s in all)
-        plate.field = bpAddStrut(plate.field, s, o.strut / 2 + o.radius);
+    // Widths differ by a hair so struts drawn over each other never share an edge exactly.
+    for (var i = 0; i < size(all); i += 1)
+        plate.field = bpAddStrut(plate.field, all[i], o.strut / 2 + o.radius + 1e-4 * (1 + i % 17));
     return plate;
+}
+
+// Makes each curve start exactly where the one before it ends, so inside and outside are never mixed
+// up by rounding.
+function bpWeld(loop is array) returns array
+{
+    var out = loop;
+    const n = size(loop);
+    for (var i = 0; i < n; i += 1)
+    {
+        out[(i + 1) % n].x0 = out[i].x1;
+        out[(i + 1) % n].y0 = out[i].y1;
+    }
+    return out;
 }
 
 // Struts from hole to hole (each pair with no other hole between them), and for the frame pattern

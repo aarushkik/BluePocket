@@ -753,7 +753,7 @@ function bpGrow(loop is array, r is number) returns map
         const n0 = bpRight(c, 1);
         const n1 = bpRight(g, 0);
         const turn = bpCcw(n0[0], n0[1], n1[0], n1[1]);
-        if (turn > 3.3 && turn < BP_TAU - 5e-3)
+        if (turn > 3.3 && turn < BP_TAU - 0.025)
             return { "ok" : false, "curves" : [], "area" : 0 }; // a corner pointing inward: never drawn
         if (turn > 3.3 || r * turn < 5e-3)
         {
@@ -904,8 +904,8 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
                 added = bpNecks(loops, o.radius, plate.thin);
             if (size(added) == 0)
                 done = true;
-            for (var s in added)
-                field = bpAddStrut(field, s, o.rib / 2 + o.radius);
+            for (var i = 0; i < size(added); i += 1)
+                field = bpAddStrut(field, added[i], o.rib / 2 + o.radius + 1e-4 * (1 + (i + 5 * pass) % 13));
         }
         if (!done)
             return { "pockets" : [], "failed" : 1 };
