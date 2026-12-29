@@ -50,10 +50,8 @@ function bpArc3(x0 is number, y0 is number, xm is number, ym is number, x1 is nu
     const a0 = bpAtan2(-uy, -ux);
     const a1 = bpAtan2(by - uy, bx - ux);
     var sw = bpWrap(a1 - a0);
-    if (cr > 0)
-        sw = sw - BP_TAU; // the middle point is on the right of the chord only for counterclockwise arcs
     if (cr < 0)
-        return bpArc(x0 + ux, y0 + uy, sqrt(ux * ux + uy * uy), a0, sw);
+        sw = sw - BP_TAU; // clockwise
     return bpArc(x0 + ux, y0 + uy, sqrt(ux * ux + uy * uy), a0, sw);
 }
 
@@ -255,29 +253,32 @@ function bpArea(loop is array) returns number
     return a / 2;
 }
 
-// Net number of turns the curves make around a point: 1 inside the plate, 0 in a hole or outside.
+// Net number of times the curves go around a point: 1 inside the plate, 0 in a hole or outside.
 function bpTurns(curves is array, x is number, y is number) returns number
 {
     var sum = 0;
     for (var c in curves)
     {
-        const ax = c.x0 - x;
-        const ay = c.y0 - y;
-        const bx = c.x1 - x;
-        const by = c.y1 - y;
-        if (!((ay > 0 && by > 0 || ay < 0 && by < 0) && !c.arc && ax > 0 && bx > 0))
-            sum += bpAtan2(ax * by - ay * bx, ax * bx + ay * by);
-        else
-            sum += bpAtan2(ax * by - ay * bx, ax * bx + ay * by);
+        if (!c.arc && (c.y0 > y) == (c.y1 > y))
+            continue;
+        const side = (c.x1 - c.x0) * (y - c.y0) - (c.y1 - c.y0) * (x - c.x0);
+        // The chord crosses the ray going right from the point...
+        if (c.y0 <= y && c.y1 > y && side > 0)
+            sum += 1;
+        if (c.y0 > y && c.y1 <= y && side <= 0)
+            sum -= 1;
+        // ...or the point is between an arc and its chord.
         if (c.arc && (x - c.cx) * (x - c.cx) + (y - c.cy) * (y - c.cy) < c.r * c.r)
         {
-            const s = c.sw > 0 ? 1 : -1;
-            const side = (c.x1 - c.x0) * (y - c.y0) - (c.y1 - c.y0) * (x - c.x0);
-            if (abs(c.sw) > BP_TAU - 1e-9 || side * s < 0)
-                sum += s * BP_TAU;
+            if (abs(c.sw) > BP_TAU - 1e-9)
+                sum += c.sw > 0 ? 1 : -1;
+            else if (c.sw > 0 && side <= 0)
+                sum += 1;
+            else if (c.sw < 0 && side > 0)
+                sum -= 1;
         }
     }
-    return round(sum / BP_TAU);
+    return sum;
 }
 
 // Joins loose edges, in any order and direction, into closed loops. A loop is [curves].
@@ -341,7 +342,7 @@ function bpEmptyField() returns map
 
 // Adds one closed loop (material on its left) to a clearance field: `walls` are the edges with the
 // distance the pocket core must keep, `curves` the lines and arcs exactly that far away.
-function bpAddLoop(field is map, loop is array, d is number, extra is boolean) returns map
+function bpAddLoop(field is map, loop is array, d is number) returns map
 {
     var walls = field.walls;
     var curves = field.curves;
@@ -361,7 +362,7 @@ function bpAddLoop(field is map, loop is array, d is number, extra is boolean) r
                 off = bpArc(c.cx, c.cy, r, c.a0, c.sw);
         }
         if (off != undefined)
-            curves = append(curves, { "c" : off, "box" : bpBox(off), "extra" : extra });
+            curves = append(curves, { "c" : off, "box" : bpBox(off) });
         // A corner poking into the material: the clearance goes round it in an arc.
         const g = loop[(i + 1) % n];
         const n0 = bpRight(c, 1);
@@ -374,7 +375,7 @@ function bpAddLoop(field is map, loop is array, d is number, extra is boolean) r
         if (turn > 1e-7 && !(n == 1 && c.arc))
         {
             const arc = bpArc(c.x1, c.y1, d, bpAtan2(-n0[1], -n0[0]), -turn);
-            curves = append(curves, { "c" : arc, "box" : bpBox(arc), "extra" : extra });
+            curves = append(curves, { "c" : arc, "box" : bpBox(arc) });
         }
     }
     return { "walls" : walls, "curves" : curves };
@@ -383,7 +384,7 @@ function bpAddLoop(field is map, loop is array, d is number, extra is boolean) r
 // A strut along a line or arc: a loop that goes there and straight back.
 function bpAddStrut(field is map, c is map, d is number) returns map
 {
-    return bpAddLoop(field, [c, bpReverse(c)], d, true);
+    return bpAddLoop(field, [c, bpReverse(c)], d);
 }
 
 // The part of convex polygon p (counterclockwise) on the inner side of a line; (nx, ny) points out.
@@ -469,7 +470,7 @@ function bpClearOf(walls is array, x is number, y is number) returns boolean
 // `rounds`: circles it must stay inside (counterclockwise) or outside (clockwise).
 // Returns closed loops: counterclockwise = a pocket core, clockwise = something left standing
 // inside one.
-function bpTrace(edges is array, rounds is array, field is map, turnCurves is array, checkAll is boolean) returns map
+function bpTrace(edges is array, rounds is array, field is map, solid is array) returns map
 {
     var curves = [];
     for (var e in edges)
@@ -477,7 +478,7 @@ function bpTrace(edges is array, rounds is array, field is map, turnCurves is ar
     for (var c in rounds)
         curves = append(curves, { "c" : c, "box" : bpBox(c), "kind" : 1 });
     for (var f in field.curves)
-        curves = append(curves, { "c" : f.c, "box" : f.box, "kind" : (f.extra || checkAll) ? 3 : 2 });
+        curves = append(curves, { "c" : f.c, "box" : f.box, "kind" : 2 });
     const n = size(curves);
     var cuts = [];
     for (var i = 0; i < n; i += 1)
@@ -524,7 +525,7 @@ function bpTrace(edges is array, rounds is array, field is map, turnCurves is ar
                 continue;
             if (!bpInRounds(rounds, m[0], m[1], BP_EPS) || !bpClearOf(field.walls, m[0], m[1]))
                 continue;
-            if (kind != 2 && bpTurns(turnCurves, m[0], m[1]) != 1)
+            if (bpTurns(solid, m[0], m[1]) != 1)
                 continue;
             const p0 = bpAt(c, t0);
             const p1 = bpAt(c, t1);
@@ -584,9 +585,9 @@ function bpTrace(edges is array, rounds is array, field is map, turnCurves is ar
         var merged = [];
         for (var p in chain)
         {
-            const last = size(merged) - 1;
-            if (last >= 0 && merged[last].i == p.i && abs(merged[last].t1 - p.t0) < 1e-9)
-                merged[last].t1 = p.t1;
+            const tail = size(merged) - 1;
+            if (tail >= 0 && merged[tail].i == p.i && abs(merged[tail].t1 - p.t0) < 1e-9)
+                merged[tail].t1 = p.t1;
             else
                 merged = append(merged, { "i" : p.i, "t0" : p.t0, "t1" : p.t1 });
         }
@@ -838,7 +839,7 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
         var strutted = []; // spots that already have struts
         for (var pass = 0; pass < 8 && !done; pass += 1)
         {
-            const traced = bpTrace(edges, rounds, field, plate.solid, plate.extras);
+            const traced = bpTrace(edges, rounds, field, plate.solid);
             if (!traced.ok)
                 return { "pockets" : [], "failed" : 1 };
             loops = [];
