@@ -651,9 +651,9 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
         for (var i = 0; i <= nx; i += 1)
         {
             state = bpNext(state);
-            const x = x0 + wx * (i + shift + (j % 2) / 2 + (state / BP_MOD - 0.5) * o.jitter) / nx;
+            const x = x0 + wx * (i + shift + (j % 2) / 2 + (state / BP_MOD - 0.5) * 0.15) / nx;
             state = bpNext(state);
-            const y = y0 + wy * (j + (state / BP_MOD - 0.5) * o.jitter) / ny;
+            const y = y0 + wy * (j + (state / BP_MOD - 0.5) * 0.15) / ny;
             const nearX = plate.sx && x - mx < 0.45 * s;
             const nearY = plate.sy && y - my < 0.45 * s;
             if (!nearX && !nearY && bpTurns(plate.solid, x, y) == 1)
@@ -685,7 +685,7 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
         mesh = bpMesh(nodes);
     }
     var cells = [];
-    for (var poly in bpOpenUp(nodes, mesh, 0.66))
+    for (var poly in bpReachOut(plate, nodes, bpOpenUp(nodes, mesh, 0.72), 0.6 * s))
     {
         const c = bpCentroid(poly);
         cells = bpPlace(cells, plate, poly, [], c[0], c[1]);
@@ -781,7 +781,84 @@ function bpOpenUp(nodes is array, mesh is array, sharp is number) returns array
     var out = [];
     for (var q in polys)
         if (size(q.ids) > 0)
-            out = append(out, q.p);
+            out = append(out, q);
+    return out;
+}
+
+// The mesh stops at its outermost corners, but the plate can go on past them (round edges, corners).
+// Stretches the outer cells outward, along one line from each outer corner so they never overlap.
+function bpReachOut(plate is map, nodes is array, polys is array, far is number) returns array
+{
+    var inner = {};
+    for (var q in polys)
+        for (var k = 0; k < size(q.ids); k += 1)
+            inner[q.ids[k] * 100000 + q.ids[(k + 1) % size(q.ids)]] = true;
+    // Directions from each outer corner to its neighbors on the first and last cell beside it.
+    var pull = [];
+    for (var p in nodes)
+        pull = append(pull, [0, 0]);
+    var open = [];
+    for (var q in polys)
+    {
+        const n = size(q.ids);
+        var free = [];
+        for (var k = 0; k < n; k += 1)
+        {
+            const a = q.p[k];
+            const b = q.p[(k + 1) % n];
+            const seam = (plate.sx && a[0] == plate.mx && b[0] == plate.mx) || (plate.sy && a[1] == plate.my && b[1] == plate.my);
+            const edge = !seam && inner[q.ids[(k + 1) % n] * 100000 + q.ids[k]] == undefined;
+            free = append(free, edge);
+            if (!edge)
+                continue;
+            for (var e in [[k, (k + n - 1) % n], [(k + 1) % n, (k + 2) % n]])
+            {
+                const from = q.p[e[0]];
+                const to = q.p[e[1]];
+                const len = sqrt((to[0] - from[0]) * (to[0] - from[0]) + (to[1] - from[1]) * (to[1] - from[1]));
+                const old = pull[q.ids[e[0]]];
+                pull[q.ids[e[0]]] = [old[0] + (to[0] - from[0]) / len, old[1] + (to[1] - from[1]) / len];
+            }
+        }
+        open = append(open, free);
+    }
+    var out = [];
+    for (var i = 0; i < size(polys); i += 1)
+    {
+        const q = polys[i];
+        var best = q.p;
+        for (var reach in [far, far / 2, far / 4, far / 8])
+        {
+            var p = [];
+            for (var k = 0; k < size(q.ids); k += 1)
+            {
+                p = append(p, q.p[k]);
+                if (!open[i][k])
+                    continue;
+                for (var j in [k, (k + 1) % size(q.ids)])
+                {
+                    const c = q.p[j];
+                    var d = pull[q.ids[j]];
+                    if (plate.sx && c[0] == plate.mx)
+                        d = [0, d[1]];
+                    if (plate.sy && c[1] == plate.my)
+                        d = [d[0], 0];
+                    const len = max(1e-9, sqrt(d[0] * d[0] + d[1] * d[1]));
+                    p = append(p, [c[0] - reach * d[0] / len, c[1] - reach * d[1] / len]);
+                }
+            }
+            var convex = true;
+            for (var k = 0; k < size(p); k += 1)
+                if (bpAngle(p, k) < -1e-6)
+                    convex = false;
+            if (convex)
+            {
+                best = p;
+                break;
+            }
+        }
+        out = append(out, best);
+    }
     return out;
 }
 
