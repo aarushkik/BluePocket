@@ -81,6 +81,8 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     if (o.connect || o.pattern == "FRAME")
         for (var s in bpHoleStruts(plate, o))
             all = append(all, s);
+    // The thinnest a wall between two pockets may be.
+    plate.thin = size(all) > 0 ? min(o.rib, o.strut) : o.rib;
     for (var s in all)
         plate.field = bpAddStrut(plate.field, s, o.strut / 2 + o.radius);
     return plate;
@@ -102,6 +104,9 @@ function bpHoleStruts(plate is map, o is map) returns array
     }
     const n = size(nodes);
     var out = [];
+    var ways = []; // directions of the struts at each hole
+    for (var q in nodes)
+        ways = append(ways, []);
     for (var i = 0; i < n; i += 1)
     {
         const a = nodes[i];
@@ -120,7 +125,11 @@ function bpHoleStruts(plate is map, o is map) returns array
                 if (k != i && k != j && (nodes[k].x - a.x) * (nodes[k].x - b.x) + (nodes[k].y - a.y) * (nodes[k].y - b.y) < -1e-4 * d2)
                     free = false;
             if (free)
+            {
                 out = append(out, bpSeg(a.x, a.y, b.x, b.y));
+                ways[i] = append(ways[i], [b.x - a.x, b.y - a.y]);
+                ways[j] = append(ways[j], [a.x - b.x, a.y - b.y]);
+            }
         }
         if (o.pattern != "FRAME")
             continue;
@@ -131,6 +140,20 @@ function bpHoleStruts(plate is map, o is map) returns array
             const d = bpDist(c, a.x, a.y);
             if (d > best + 1e-3)
                 continue;
+            if (c.arc && abs(a.x - c.cx) + abs(a.y - c.cy) < 0.01)
+            {
+                // In the center of a round edge: spread the struts evenly.
+                const m = o.strutsPerHole + (plate.sy ? o.strutsPerHole % 2 : 0);
+                for (var k = 0; k < m; k += 1)
+                {
+                    const g = BP_TAU / 4 + k * BP_TAU / m;
+                    const t = bpArcT(c, g);
+                    if (t >= 0 && t <= 1)
+                        ends = append(ends, [c.cx + c.r * bpCos(g), c.cy + c.r * bpSin(g)]);
+                }
+                best = min(best, d);
+                continue;
+            }
             const p = bpClosest(c, a.x, a.y);
             if (d < best - 1e-3)
                 ends = [p];
@@ -141,8 +164,21 @@ function bpHoleStruts(plate is map, o is map) returns array
         if (best < 1.2 * nearest && best > 0.1)
             for (var p in ends)
                 if (abs(p[0] - a.x) + abs(p[1] - a.y) > 0.1)
+                {
                     out = append(out, bpSeg(a.x, a.y, p[0], p[1]));
+                    ways[i] = append(ways[i], [p[0] - a.x, p[1] - a.y]);
+                }
     }
+    // A hole held from one side only gets a second strut, straight across to the far side.
+    const reach = plate.box[2] - plate.box[0] + plate.box[3] - plate.box[1];
+    if (o.pattern == "FRAME")
+        for (var i = 0; i < n; i += 1)
+            if (size(ways[i]) == 1)
+            {
+                const w = ways[i][0];
+                const f = reach / sqrt(w[0] * w[0] + w[1] * w[1]);
+                out = append(out, bpSeg(nodes[i].x, nodes[i].y, nodes[i].x - f * w[0], nodes[i].y - f * w[1]));
+            }
     return out;
 }
 

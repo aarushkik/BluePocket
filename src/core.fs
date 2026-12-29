@@ -342,8 +342,9 @@ function bpEmptyField() returns map
 
 // Adds one closed loop (material on its left) to a clearance field: `walls` are the edges with the
 // distance the pocket core must keep, `curves` the lines and arcs exactly that far away.
-function bpAddLoop(field is map, loop is array, d is number) returns map
+function bpAddLoop(field is map, loop is array, gap is number) returns map
 {
+    const d = max(gap, 2e-3); // never zero, or nothing would mark the inside of the edge
     var walls = field.walls;
     var curves = field.curves;
     const n = size(loop);
@@ -521,9 +522,13 @@ function bpTrace(edges is array, rounds is array, field is map, solid is array) 
             const t1 = ts[k];
             from = t1;
             const m = bpAt(c, (t0 + t1) / 2);
-            if (kind != 0 && bpDepth(edges, m[0], m[1]) < -BP_EPS)
+            // Two spots, because one alone can sit exactly where another clearance touches.
+            const m2 = bpAt(c, t0 + 0.29 * (t1 - t0));
+            if (kind != 0 && (bpDepth(edges, m[0], m[1]) < -BP_EPS || bpDepth(edges, m2[0], m2[1]) < -BP_EPS))
                 continue;
-            if (!bpInRounds(rounds, m[0], m[1], BP_EPS) || !bpClearOf(field.walls, m[0], m[1]))
+            if (!bpInRounds(rounds, m[0], m[1], BP_EPS) || !bpInRounds(rounds, m2[0], m2[1], BP_EPS))
+                continue;
+            if (!bpClearOf(field.walls, m[0], m[1]) || !bpClearOf(field.walls, m2[0], m2[1]))
                 continue;
             if (bpTurns(solid, m[0], m[1]) != 1)
                 continue;
@@ -896,7 +901,7 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
                 strutted = append(strutted, [x, y]);
             }
             if (size(added) == 0)
-                added = bpNecks(loops, o.radius, min(o.rib, o.strut));
+                added = bpNecks(loops, o.radius, plate.thin);
             if (size(added) == 0)
                 done = true;
             for (var s in added)

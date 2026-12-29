@@ -55,6 +55,13 @@ export function checkPlate(plate, result, info) {
   for (const s of plate.struts) walls.push({ c: prep(s), need: o.strut / 2, what: 'strut' });
   const keepPolys = plate.keeps.map(l => { const curves = l.map(prep); return { curves, pts: outlinePts(curves) }; });
   const pockets = result.pockets.map(p => { const cs = p.curves.map(prep); const pts = outlinePts(cs); const b = [Infinity, Infinity, -Infinity, -Infinity]; for (const q of pts) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); } return { cs, pts, b, area: p.area }; });
+  // Two pockets on either side of a narrow slot or edge: that wall is set by the ring or border, not the strut.
+  const acrossHole = (c, e) => {
+    let best = Infinity, s, t; const A = Array.from({ length: 41 }, (_, i) => at(c, i / 40)), B = Array.from({ length: 41 }, (_, i) => at(e, i / 40));
+    for (const a of A) for (const b of B) { const d = hyp(a[0] - b[0], a[1] - b[1]); if (d < best) { best = d; s = a; t = b; } }
+    for (let i = 1; i < 40; i++) { const x = s[0] + (t[0] - s[0]) * i / 40, y = s[1] + (t[1] - s[1]) * i / 40; if (!inside(polys[0], x, y) || polys.slice(1).some(p => inside(p, x, y))) return true; }
+    return false;
+  };
   let total = 0;
   for (const p of pockets) {
     const n = p.cs.length;
@@ -91,14 +98,14 @@ export function checkPlate(plate, result, info) {
       const c = p.cs[i], e = p.cs[j];
       if (!(c.arc && e.arc && c.sw > 0 && e.sw > 0)) continue;
       const dx = e.cx - c.cx, dy = e.cy - c.cy, l = hyp(dx, dy), d = l - c.r - e.r;
-      if (d < thin - 0.01 && d > 1e-6 && onArc(c, c.cx + dx, c.cy + dy) && onArc(e, e.cx - dx, e.cy - dy)) fail('thin wall inside a pocket: ' + d.toFixed(3) + ' <', thin);
+      if (d < thin - 0.01 && d > 1e-6 && onArc(c, c.cx + dx, c.cy + dy) && onArc(e, e.cx - dx, e.cy - dy) && !acrossHole(c, e)) fail('thin wall inside a pocket: ' + d.toFixed(3) + ' <', thin);
     }
   }
   for (let i = 0; i < pockets.length; i++) for (let j = i + 1; j < pockets.length; j++) {
     const a = pockets[i], b = pockets[j];
     if (boxGap(a.b, b.b) > o.rib) continue;
     if (inside(a.pts, ...b.pts[0]) || inside(b.pts, ...a.pts[0])) fail('pockets overlap');
-    for (const c of a.cs) if (boxGap(c.b, b.b) <= o.rib) for (const e of b.cs) if (boxGap(c.b, e.b) <= o.rib) { const d = between(c, e); if (d < thin - TOL) fail('rib too thin: ' + d.toFixed(4) + ' <', thin); }
+    for (const c of a.cs) if (boxGap(c.b, b.b) <= o.rib) for (const e of b.cs) if (boxGap(c.b, e.b) <= o.rib) { const d = between(c, e); if (d < thin - TOL) { if (!acrossHole(c, e)) fail('rib too thin: ' + d.toFixed(4) + ' <', thin); } }
   }
   const area = Math.abs(exactArea(loops[0])) - loops.slice(1).reduce((s, l) => s + Math.abs(exactArea(l)), 0);
   if (Math.abs(area - info.area) > 1e-6 * area) fail('plate area is off', info.area - area);
