@@ -3060,6 +3060,13 @@ function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is numbe
     return [x, y, r];
 }
 
+// Is (x, y) inside a pocket? A point exactly level with a corner can be misread, so look a hair
+// above and below as well.
+function bpWithin(curves is array, x is number, y is number) returns boolean
+{
+    return bpTurns(curves, x, y) == 1 || bpTurns(curves, x, y + 7e-4) == 1 || bpTurns(curves, x, y - 5e-4) == 1;
+}
+
 // The largest circle at (x, y) clear of the walls, the pockets and its own mirror images.
 // Negative inside a pocket or closer to something than allowed.
 function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is number, y is number, most is number) returns number
@@ -3083,7 +3090,7 @@ function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is n
         var d = 1e9;
         for (var c in p.curves)
             d = min(d, bpDist(c, x, y));
-        if (x > p.bounds[0] && x < p.bounds[2] && y > p.bounds[1] && y < p.bounds[3] && bpTurns(p.curves, x, y) == 1)
+        if (x > p.bounds[0] && x < p.bounds[2] && y > p.bounds[1] && y < p.bounds[3] && bpWithin(p.curves, x, y))
             d = -d;
         r = min(r, d - o.rib);
     }
