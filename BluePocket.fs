@@ -1279,6 +1279,8 @@ function bpCellPockets(cell is map, plate is map, o is map) returns map
                     const cb = bpBox(c);
                     b = [min(b[0], cb[0]), min(b[1], cb[1]), max(b[2], cb[2]), max(b[3], cb[3])];
                 }
+                if (max(b[2] - b[0], b[3] - b[1]) < 0.02)
+                    continue; // two clearance lines that only just touch
                 const x = (b[0] + b[2]) / 2;
                 const y = (b[1] + b[3]) / 2;
                 const midX = cell.onX && abs(x - cell.x) < 1e-3;
