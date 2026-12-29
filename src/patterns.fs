@@ -303,12 +303,15 @@ function bpSpokeCells(plate is map, o is map, layout is number) returns array
 // A point and its mirror images.
 function bpImages(plate is map, x is number, y is number) returns array
 {
+    const flipX = plate.sx && abs(x - plate.mx) > 1e-6;
+    const flipY = plate.sy && abs(y - plate.my) > 1e-6;
     var out = [[x, y]];
-    if (plate.sx && abs(x - plate.mx) > 1e-6)
+    if (flipX)
         out = append(out, [2 * plate.mx - x, y]);
-    if (plate.sy && abs(y - plate.my) > 1e-6)
-        for (var q in out)
-            out = append(out, [q[0], 2 * plate.my - q[1]]);
+    if (flipY)
+        out = append(out, [x, 2 * plate.my - y]);
+    if (flipX && flipY)
+        out = append(out, [2 * plate.mx - x, 2 * plate.my - y]);
     return out;
 }
 
@@ -515,11 +518,12 @@ function bpCentroid(p is array) returns array
     return [o[0] + x / a / 3, o[1] + y / a / 3];
 }
 
-function bpAddNode(nodes is array, x is number, y is number, gap is number) returns array
+// A mesh node is [x, y, may move left-right, may move up-down].
+function bpAddNode(nodes is array, x is number, y is number, gap is number, moveX is boolean, moveY is boolean) returns array
 {
     if (bpGap2(nodes, x, y) < gap * gap)
         return nodes;
-    return append(nodes, [x, y]);
+    return append(nodes, [x, y, moveX, moveY]);
 }
 
 // Triangles with their corners on the holes, so struts run from hole to hole and to the border.
@@ -536,7 +540,7 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
             const nearX = plate.sx && h.x - mx > 1e-5 && h.x - mx < 0.25 * s;
             const nearY = plate.sy && h.y - my > 1e-5 && h.y - my < 0.25 * s;
             if (!nearX && !nearY)
-                nodes = bpAddNode(nodes, plate.sx && h.x - mx < 1e-5 ? mx : h.x, plate.sy && h.y - my < 1e-5 ? my : h.y, 0.35 * s);
+                nodes = bpAddNode(nodes, plate.sx && h.x - mx < 1e-5 ? mx : h.x, plate.sy && h.y - my < 1e-5 ? my : h.y, 0.5 * s, false, false);
         }
     // Mirror lines.
     const x0 = plate.sx ? mx : plate.box[0];
@@ -544,22 +548,22 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
     const wx = plate.box[2] - x0;
     const wy = plate.box[3] - y0;
     if (plate.sx && plate.sy)
-        nodes = bpAddNode(nodes, mx, my, 0.01);
+        nodes = bpAddNode(nodes, mx, my, 0.01, false, false);
     if (plate.sx)
     {
-        nodes = bpAddNode(nodes, mx, plate.box[3], 0.01);
-        nodes = bpAddNode(nodes, mx, y0, 0.01);
+        nodes = bpAddNode(nodes, mx, plate.box[3], 0.01, false, false);
+        nodes = bpAddNode(nodes, mx, y0, 0.01, false, false);
         const n = max(1, round(wy / s));
         for (var k = 1; k < n; k += 1)
-            nodes = bpAddNode(nodes, mx, y0 + wy * k / n, 0.6 * s);
+            nodes = bpAddNode(nodes, mx, y0 + wy * k / n, 0.6 * s, false, true);
     }
     if (plate.sy)
     {
-        nodes = bpAddNode(nodes, plate.box[2], my, 0.01);
-        nodes = bpAddNode(nodes, x0, my, 0.01);
+        nodes = bpAddNode(nodes, plate.box[2], my, 0.01, false, false);
+        nodes = bpAddNode(nodes, x0, my, 0.01, false, false);
         const n = max(1, round(wx / s));
         for (var k = 1; k < n; k += 1)
-            nodes = bpAddNode(nodes, x0 + wx * k / n, my, 0.6 * s);
+            nodes = bpAddNode(nodes, x0 + wx * k / n, my, 0.6 * s, true, false);
     }
     // The outline and large cutouts: corners first, then the stretches between them.
     var rims = [plate.outline];
@@ -583,7 +587,7 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
                     const nearX = plate.sx && p[0] - mx < 0.25 * s;
                     const nearY = plate.sy && p[1] - my < 0.25 * s;
                     if (!nearX && !nearY)
-                        nodes = bpAddNode(nodes, p[0], p[1], stage == 0 ? 0.3 * s : 0.55 * s);
+                        nodes = bpAddNode(nodes, p[0], p[1], stage == 0 ? 0.35 * s : 0.6 * s, false, false);
                 }
             }
     // The inside: a loose triangular grid.
@@ -602,17 +606,132 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
             const nearX = plate.sx && x - mx < 0.45 * s;
             const nearY = plate.sy && y - my < 0.45 * s;
             if (!nearX && !nearY && bpTurns(plate.solid, x, y) == 1)
-                nodes = bpAddNode(nodes, x, y, 0.62 * s);
+                nodes = bpAddNode(nodes, x, y, 0.65 * s, true, true);
         }
-    var cells = [];
-    for (var t in bpMesh(nodes))
+    // Slide the free nodes toward the middle of their neighbors, which evens the triangles out.
+    var mesh = bpMesh(nodes);
+    for (var pass = 0; pass < 2; pass += 1)
     {
-        const a = nodes[t[0]];
-        const b = nodes[t[1]];
-        const c = nodes[t[2]];
-        cells = bpPlace(cells, plate, [a, b, c], [], (a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3);
+        var sum = [];
+        for (var p in nodes)
+            sum = append(sum, [0, 0, 0]);
+        for (var t in mesh)
+            for (var k in [0, 1, 2])
+            {
+                const p = nodes[t[(k + 1) % 3]];
+                const q = nodes[t[(k + 2) % 3]];
+                const g = sum[t[k]];
+                sum[t[k]] = [g[0] + p[0] + q[0], g[1] + p[1] + q[1], g[2] + 2];
+            }
+        for (var i = 0; i < size(nodes); i += 1)
+        {
+            const p = nodes[i];
+            const g = sum[i];
+            if (g[2] == 0)
+                continue;
+            nodes[i] = [p[2] ? (p[0] + 2 * g[0] / g[2]) / 3 : p[0], p[3] ? (p[1] + 2 * g[1] / g[2]) / 3 : p[1], p[2], p[3]];
+        }
+        mesh = bpMesh(nodes);
+    }
+    var cells = [];
+    for (var poly in bpOpenUp(nodes, mesh, 0.6))
+    {
+        const c = bpCentroid(poly);
+        cells = bpPlace(cells, plate, poly, [], c[0], c[1]);
     }
     return cells;
+}
+
+// Angle at corner i of a polygon, in radians.
+function bpAngle(p is array, i is number) returns number
+{
+    const n = size(p);
+    const b = p[i];
+    const a = p[(i + n - 1) % n];
+    const c = p[(i + 1) % n];
+    const ux = c[0] - b[0];
+    const uy = c[1] - b[1];
+    const vx = a[0] - b[0];
+    const vy = a[1] - b[1];
+    return bpAtan2(ux * vy - uy * vx, ux * vx + uy * vy);
+}
+
+// Struts that meet at a sharp angle run together into a thick lump. This takes out one of each such
+// pair, sharpest first, joining the two triangles beside it into one four-sided pocket.
+function bpOpenUp(nodes is array, mesh is array, sharp is number) returns array
+{
+    var polys = [];
+    for (var t in mesh)
+        polys = append(polys, { "ids" : t, "p" : [nodes[t[0]], nodes[t[1]], nodes[t[2]]], "stuck" : false });
+    for (var step = 0; step < size(mesh); step += 1)
+    {
+        var worst = sharp;
+        var at = -1;
+        var corner = 0;
+        for (var i = 0; i < size(polys); i += 1)
+            if (!polys[i].stuck && size(polys[i].ids) == 3)
+                for (var k in [0, 1, 2])
+                {
+                    const a = bpAngle(polys[i].p, k);
+                    if (a < worst)
+                    {
+                        worst = a;
+                        at = i;
+                        corner = k;
+                    }
+                }
+        if (at < 0)
+            break;
+        const ids = polys[at].ids;
+        // Either of the two struts at the sharp corner can go; keep the result closest to a kite.
+        var best = undefined;
+        var bestScore = -1;
+        for (var k in [corner, (corner + 2) % 3])
+        {
+            const a = ids[k];
+            const b = ids[(k + 1) % 3];
+            const apex = ids[(k + 2) % 3];
+            for (var j = 0; j < size(polys); j += 1)
+            {
+                const other = polys[j].ids;
+                if (j == at || size(other) != 3)
+                    continue;
+                var tip = -1;
+                for (var m in [0, 1, 2])
+                    if (other[m] == b && other[(m + 1) % 3] == a)
+                        tip = other[(m + 2) % 3];
+                if (tip < 0)
+                    continue;
+                const quad = [a, tip, b, apex];
+                const p = [nodes[a], nodes[tip], nodes[b], nodes[apex]];
+                var least = 10;
+                var most = 0;
+                for (var m in [0, 1, 2, 3])
+                {
+                    const g = bpAngle(p, m);
+                    least = min(least, g);
+                    most = max(most, g < 0 ? 10 : g);
+                }
+                if (most < 2.8 && least > bestScore && least > worst)
+                {
+                    bestScore = least;
+                    best = { "j" : j, "ids" : quad, "p" : p };
+                }
+            }
+        }
+        if (best == undefined)
+        {
+            polys[at].stuck = true;
+            continue;
+        }
+        polys[at] = { "ids" : best.ids, "p" : best.p, "stuck" : true };
+        polys[best.j] = { "ids" : [], "p" : [], "stuck" : true };
+    }
+    var out = [];
+    for (var q in polys)
+        if (size(q.ids) > 0)
+            out = append(out, q.p);
+    return out;
 }
 
 // Delaunay triangles, as counterclockwise index triples.

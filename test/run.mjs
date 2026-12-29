@@ -5,24 +5,17 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadCore } from './transpile.mjs';
 import { makePlate, PATTERNS, STRUTS } from './plates.mjs';
+import { pocket } from './pocket.mjs';
 import { checkPlate, rasterCheck } from './check.mjs';
 
 const FILE = process.env.BP_CORE || fileURLToPath(new URL('../BluePocket.fs', import.meta.url));
-
-export function pocket(C, plate) {
-  const own = c => c.arc ? C.bpArc(c.cx, c.cy, c.r, c.a0, c.sw) : C.bpSeg(c.x0, c.y0, c.x1, c.y1);
-  const o = { ...plate.o, center: plate.o.pickCenter };
-  const face = C.bpPlate(plate.edges.map(own), plate.keeps.flat().map(own), plate.struts.map(own), o);
-  if (face.error) return { error: face.error };
-  const r = C.bpPockets(face, o);
-  return { ...r, face };
-}
 
 if (!isMainThread) {
   const C = loadCore(FILE), S = workerData.strict ? loadCore(FILE, true) : null;
   parentPort.on('message', ({ from, to }) => {
     const out = { from, to, rows: {}, problems: [], shapes: {}, holeStruts: {} };
     for (let n = from; n < to; n++) {
+      workerData.at[0] = n;
       const plate = makePlate(n), key = plate.pattern + '|' + STRUTS[plate.strutKind];
       const row = out.rows[key] ??= { plates: 0, bad: 0, pockets: 0, empty: 0, failed: 0, removed: 0, area: 0, ms: 0, worst: 0, mirrored: 0 };
       row.plates++; out.shapes[plate.shape] = (out.shapes[plate.shape] || 0) + 1; out.holeStruts[plate.o.strutsPerHole] = (out.holeStruts[plate.o.strutsPerHole] || 0) + 1;
@@ -50,9 +43,12 @@ if (!isMainThread) {
   const jobs = Math.min(os.availableParallelism(), 15), chunk = Math.max(20, Math.min(2000, Math.ceil(total / jobs / 8)));
   let next = first, done = 0; const rows = {}, problems = [], shapes = {}, holeStruts = {}, t0 = Date.now();
   await Promise.all(Array.from({ length: jobs }, () => new Promise((res, rej) => {
-    const w = new Worker(fileURLToPath(import.meta.url), { workerData: { strict: args.includes('--strict'), raster: args.includes('--raster') } });
-    const give = () => { if (next >= first + total) { w.terminate(); return res(); } const to = Math.min(first + total, next + chunk); w.postMessage({ from: next, to }); next = to; };
-    w.on('error', rej); w.on('message', m => { done += m.to - m.from; for (const [k, r] of Object.entries(m.rows)) { const q = rows[k] ??= { plates: 0, bad: 0, pockets: 0, empty: 0, failed: 0, removed: 0, area: 0, ms: 0, worst: 0, mirrored: 0 }; for (const f in r) q[f] = f === 'worst' ? Math.max(q[f], r[f]) : q[f] + r[f]; } for (const [a, b] of [[m.shapes, shapes], [m.holeStruts, holeStruts]]) for (const k in a) b[k] = (b[k] || 0) + a[k]; problems.push(...m.problems); if (process.stderr.isTTY) process.stderr.write(`\r${done}/${total}`); give(); });
+    const at = new Int32Array(new SharedArrayBuffer(4));
+    const w = new Worker(fileURLToPath(import.meta.url), { workerData: { at, strict: args.includes('--strict'), raster: args.includes('--raster') } });
+    let seen = -1, since = Date.now();
+    const watch = setInterval(() => { if (at[0] !== seen) { seen = at[0]; since = Date.now(); } else if (Date.now() - since > 20000) { console.log('STUCK on plate ' + seen); process.exit(2); } }, 1000);
+    const give = () => { if (next >= first + total) { clearInterval(watch); w.terminate(); return res(); } const to = Math.min(first + total, next + chunk); w.postMessage({ from: next, to }); next = to; };
+    w.on('error', e => { console.log('CRASH near plate ' + at[0]); rej(e); }); w.on('message', m => { done += m.to - m.from; for (const [k, r] of Object.entries(m.rows)) { const q = rows[k] ??= { plates: 0, bad: 0, pockets: 0, empty: 0, failed: 0, removed: 0, area: 0, ms: 0, worst: 0, mirrored: 0 }; for (const f in r) q[f] = f === 'worst' ? Math.max(q[f], r[f]) : q[f] + r[f]; } for (const [a, b] of [[m.shapes, shapes], [m.holeStruts, holeStruts]]) for (const k in a) b[k] = (b[k] || 0) + a[k]; problems.push(...m.problems); if (process.stderr.isTTY) process.stderr.write(`\r${done}/${total}`); give(); });
     give();
   })));
   const sum = f => Object.values(rows).reduce((s, r) => s + r[f], 0), kinds = {};
