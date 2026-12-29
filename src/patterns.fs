@@ -722,22 +722,20 @@ function bpCirclePocket(cell is map, plate is map, o is map) returns map
     return { "pockets" : [{ "curves" : [bpArc(cell.x, cell.y, r, 0, BP_TAU)], "area" : BP_TAU / 2 * r * r }], "failed" : 0 };
 }
 
-// Where the spokes meet: the picked point, else a hole near the middle, else the middle.
+// Where the spokes meet: the picked point, else the largest hole near the middle, else the middle.
 function bpCenter(plate is map, o is map) returns array
 {
     if (o.center != undefined)
         return o.center;
     var best = [plate.mx, plate.my];
-    var bestD = 0.1 * min(plate.box[2] - plate.box[0], plate.box[3] - plate.box[1]);
+    var bestR = 0;
+    const near = 0.25 * min(plate.box[2] - plate.box[0], plate.box[3] - plate.box[1]);
     for (var h in plate.holes)
-    {
-        const d = abs(h.x - plate.mx) + abs(h.y - plate.my);
-        if (d < bestD)
+        if (abs(h.x - plate.mx) + abs(h.y - plate.my) < near && h.r > bestR + 1e-3)
         {
-            bestD = d;
+            bestR = h.r;
             best = [h.x, h.y];
         }
-    }
     return best;
 }
 
