@@ -154,6 +154,8 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
         for (var i = 0; i < size(faces); i += 1)
             jobs = append(jobs, bpPlanFace(context, faces[i], definition, o));
 
+        const allSolids = qBodyType(qEverything(EntityType.BODY), BodyType.SOLID);
+        const solidCount = size(evaluateQuery(context, allSolids));
         var volumeBefore = 0 * meter^3;
         const parts = evaluateQuery(context, qOwnerBody(qUnion(faces)));
         for (var p in parts)
@@ -196,12 +198,10 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
         opDeleteBodies(context, id + "cleanup", { "entities" : qUnion(sketches) });
 
         var volumeAfter = 0 * meter^3;
+        if (size(evaluateQuery(context, allSolids)) != solidCount)
+            throw regenError("The pockets would cut the part into pieces. Use a set depth or a wider border.", ["depthType"]);
         for (var p in parts)
-        {
-            if (size(evaluateQuery(context, p)) != 1)
-                throw regenError("The pockets would cut the part into pieces. Use a set depth or a wider border.", ["depthType"]);
             volumeAfter += evVolume(context, { "entities" : p });
-        }
         var message = pocketCount ~ (pocketCount == 1 ? " pocket, " : " pockets, ") ~
             roundToPrecision(100 * (1 - volumeAfter / volumeBefore), 1) ~ "% lighter.";
         if (skipped > 0)
