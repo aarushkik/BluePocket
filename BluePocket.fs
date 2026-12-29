@@ -2713,10 +2713,8 @@ function bpAdapt(cells is array, plate is map, o is map) returns array
         return items;
     }
     if (o.pattern == "TRIANGLE" || o.pattern == "SPOKES")
-        return bpJoinCells(items, plate, o, full);
-    if (o.pattern == "CIRCLE")
-        return bpFillCircles(bpSpreadCells(items, plate, o, full), items, plate, o);
-    return bpSpreadCells(items, plate, o, full);
+        return bpFill(bpJoinCells(items, plate, o, full), items, plate, o, full);
+    return bpFill(bpSpreadCells(items, plate, o, full), items, plate, o, full);
 }
 
 // Is the item within `far` of a point or one of its mirror images?
@@ -2739,45 +2737,52 @@ function bpStretch(item is map, sites is array, plate is map, o is map) returns 
     return made.failed > item.failed || made.area <= item.area ? item : made;
 }
 
-// Adds smaller circles where the regular ones left room: along the border and around holes.
-function bpFillCircles(items is array, cells is array, plate is map, o is map) returns array
+// Cuts what the pattern left solid though a pocket fits: around clusters of holes, in the hub of the
+// spokes, between circles and the border. Always the most open spot first.
+function bpFill(items is array, cells is array, plate is map, o is map, full is number) returns array
 {
+    const round = o.pattern == "CIRCLE";
     const even = o.size / 2 - o.rib / 2;
-    const least = max(0.35 * even, max(o.radius, max(0.5, sqrt(2 * o.minArea / BP_TAU))) + 1e-6);
+    const smallest = sqrt(2 * o.minArea / BP_TAU);
+    const least = round ? max(0.35 * even, max(o.radius, max(0.5, smallest)) + 1e-6) : max(1.02 * o.radius, max(0.5, max(0.8 * smallest, 0.2 * even)));
     var out = items;
-    var circles = [];
+    var cut = [];
     for (var item in items)
         for (var p in item.pockets)
-            for (var q in bpImages(plate, p.curves[0].cx, p.curves[0].cy))
-                circles = append(circles, [q[0], q[1], p.curves[0].r]);
-    // Look at the corners and side middles of every cell that has no full circle.
+            cut = bpCutImages(cut, plate, item.cell, p);
+    // Look in every cell that is mostly solid.
     var starts = [];
     for (var item in cells)
     {
-        if (item.area > 0.999 * BP_TAU / 2 * even * even)
+        const mid = [item.cell.x, item.cell.y];
+        if (item.area > (round ? 0.999 * BP_TAU / 2 * even * even : 0.5 * full))
             continue;
+        var points = [mid];
         const n = size(item.cell.poly);
         for (var k = 0; k < n; k += 1)
         {
             const a = item.cell.poly[k];
             const b = item.cell.poly[(k + 1) % n];
-            for (var q in [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]])
-            {
-                var x = q[0];
-                var y = q[1];
-                if (plate.sx)
-                    x = abs(x - plate.mx) < 0.3 * least ? plate.mx : plate.mx + abs(x - plate.mx);
-                if (plate.sy)
-                    y = abs(y - plate.my) < 0.3 * least ? plate.my : plate.my + abs(y - plate.my);
-                if (bpGap2(starts, x, y) > 0.01)
-                    starts = append(starts, [x, y]);
-            }
+            points = append(points, a);
+            points = append(points, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+            points = append(points, [(a[0] + mid[0]) / 2, (a[1] + mid[1]) / 2]);
+        }
+        for (var q in points)
+        {
+            var x = q[0];
+            var y = q[1];
+            if (plate.sx)
+                x = abs(x - plate.mx) < 0.3 * least ? plate.mx : plate.mx + abs(x - plate.mx);
+            if (plate.sy)
+                y = abs(y - plate.my) < 0.3 * least ? plate.my : plate.my + abs(y - plate.my);
+            if (bpGap2(starts, x, y) > 0.01 * o.size * o.size && bpTurns(plate.solid, x, y) == 1)
+                starts = append(starts, [x, y]);
         }
     }
     var spots = [];
     for (var q in starts)
     {
-        const spot = bpClimb(plate, circles, o, q[0], q[1], even);
+        const spot = bpClimb(plate, cut, o, q[0], q[1], even);
         if (spot[2] >= least)
             spots = append(spots, spot);
     }
@@ -2789,27 +2794,38 @@ function bpFillCircles(items is array, cells is array, plate is map, o is map) r
             if (spots[i][2] > spots[at][2] + 1e-6)
                 at = i;
         const c = spots[at];
-        const cell = { "poly" : [], "rounds" : [], "x" : c[0], "y" : c[1], "site" : [c[0], c[1]],
+        const cell = { "poly" : round ? [] : bpOpenCell(plate, cut, o, c), "rounds" : [], "x" : c[0], "y" : c[1], "site" : [c[0], c[1]],
                 "onX" : plate.sx && c[0] == plate.mx, "onY" : plate.sy && c[1] == plate.my };
-        const area = BP_TAU / 2 * c[2] * c[2];
-        out = append(out, { "cell" : cell, "pockets" : [{ "curves" : [bpArc(c[0], c[1], c[2], 0, BP_TAU)], "area" : area }], "failed" : 0,
-                    "area" : area, "copies" : (plate.sx && !cell.onX ? 2 : 1) * (plate.sy && !cell.onY ? 2 : 1) });
-        var fresh = [];
-        for (var q in bpImages(plate, c[0], c[1]))
-            fresh = append(fresh, [q[0], q[1], c[2]]);
-        for (var q in fresh)
-            circles = append(circles, q);
+        var made = { "cell" : cell, "pockets" : [], "failed" : 0, "area" : 0 };
+        if (round)
+        {
+            made.area = BP_TAU / 2 * c[2] * c[2];
+            made.pockets = [{ "curves" : [bpArc(c[0], c[1], c[2], 0, BP_TAU)], "area" : made.area }];
+            made.copies = (plate.sx && !cell.onX ? 2 : 1) * (plate.sy && !cell.onY ? 2 : 1);
+        }
+        else if (size(cell.poly) > 2)
+            made = bpMake(cell, plate, o);
+        const before = size(cut);
+        if (made.area > 0 && made.failed == 0 && (round || made.area > 0.08 * full))
+        {
+            out = append(out, made);
+            for (var p in made.pockets)
+                cut = bpCutImages(cut, plate, cell, p);
+        }
+        const fresh = subArray(cut, before, size(cut));
         var next = [];
         for (var i = 0; i < size(spots); i += 1)
         {
             if (i == at)
                 continue;
             var spot = spots[i];
+            const r = spot[2] + o.rib;
+            const box = [spot[0] - r, spot[1] - r, spot[0] + r, spot[1] + r];
             var hit = false;
-            for (var q in fresh)
-                hit = hit || sqrt((q[0] - spot[0]) * (q[0] - spot[0]) + (q[1] - spot[1]) * (q[1] - spot[1])) < q[2] + spot[2] + o.rib;
+            for (var f in fresh)
+                hit = hit || !bpApart(f.bounds, box, 0);
             if (hit)
-                spot = bpClimb(plate, circles, o, spot[0], spot[1], even);
+                spot = bpClimb(plate, cut, o, spot[0], spot[1], even);
             if (spot[2] >= least)
                 next = append(next, spot);
         }
@@ -2818,8 +2834,70 @@ function bpFillCircles(items is array, cells is array, plate is map, o is map) r
     return out;
 }
 
+// Adds a pocket and its mirror images, with their bounds, to a list.
+function bpCutImages(cut is array, plate is map, cell is map, pocket is map) returns array
+{
+    var out = cut;
+    for (var flipX in [false, true])
+        for (var flipY in [false, true])
+        {
+            if ((flipX && (!plate.sx || cell.onX)) || (flipY && (!plate.sy || cell.onY)))
+                continue;
+            const p = (flipX || flipY) ? bpMirrorPocket(pocket, plate.mx, plate.my, flipX, flipY) : pocket;
+            out = append(out, { "curves" : p.curves, "bounds" : bpPocketBox(p) });
+        }
+    return out;
+}
+
+// The convex region round an open spot that stays clear of every hole, strut and pocket near it.
+function bpOpenCell(plate is map, cut is array, o is map, spot is array) returns array
+{
+    const x = spot[0];
+    const y = spot[1];
+    const e = 0.75 * o.size + o.rib / 2;
+    const around = [x - e, y - e, x + e, y + e];
+    var poly = [];
+    for (var k = 0; k < 8; k += 1)
+        poly = append(poly, [x + e * bpCos((k + 0.5) * BP_TAU / 8), y + e * bpSin((k + 0.5) * BP_TAU / 8)]);
+    if (plate.sx && x != plate.mx)
+        poly = bpClip(poly, plate.mx, y, 1, 0);
+    if (plate.sy && y != plate.my)
+        poly = bpClip(poly, x, plate.my, 0, 1);
+    // [curve, how far the edge of the region stays from it]
+    var limits = [];
+    for (var p in cut)
+        if (!bpApart(p.bounds, around, o.rib))
+            for (var c in p.curves)
+                limits = append(limits, [c, o.rib / 2]);
+    for (var w in plate.field.walls)
+        if (!bpApart(w.bounds, around, 0))
+            limits = append(limits, [w.c, w.d - o.radius - o.rib / 2]);
+    for (var limit in limits)
+    {
+        const c = limit[0];
+        // Long arcs in pieces: the nearest point then has the whole piece behind it.
+        const n = c.arc ? ceil(abs(c.sw) / 0.4) : 1;
+        for (var k = 0; k < n && size(poly) > 2; k += 1)
+        {
+            const piece = n == 1 ? c : bpArc(c.cx, c.cy, c.r, c.a0 + c.sw * k / n, c.sw / n);
+            const q = bpClosest(piece, x, y);
+            const dx = q[0] - x;
+            const dy = q[1] - y;
+            const d = sqrt(dx * dx + dy * dy);
+            if (d < 1e-6)
+                return [];
+            const t = (d - limit[1]) / d;
+            if (t > 0 && t * d < 1.1 * e)
+                poly = bpClip(poly, x + t * dx, y + t * dy, -dx / d, -dy / d);
+            else if (t <= 0)
+                return [];
+        }
+    }
+    return size(poly) > 2 ? bpTidy(poly) : [];
+}
+
 // Moves a circle uphill from (x, y) to where it can be largest, clear of everything: [x, y, radius].
-function bpClimb(plate is map, circles is array, o is map, x0 is number, y0 is number, most is number) returns array
+function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is number, most is number) returns array
 {
     const reach = 0.6 * o.size;
     const around = [x0 - reach - most, y0 - reach - most, x0 + reach + most, y0 + reach + most];
@@ -2828,16 +2906,14 @@ function bpClimb(plate is map, circles is array, o is map, x0 is number, y0 is n
         if (!bpApart(w.bounds, around, 0))
             walls = append(walls, w);
     var near = [];
-    for (var c in circles)
-        if (abs(c[0] - x0) < reach + most + c[2] + o.rib && abs(c[1] - y0) < reach + most + c[2] + o.rib)
-            near = append(near, c);
+    for (var p in cut)
+        if (!bpApart(p.bounds, around, o.rib))
+            near = append(near, p);
     const onX = plate.sx && x0 == plate.mx;
     const onY = plate.sy && y0 == plate.my;
     var x = x0;
     var y = y0;
-    var r = -1e9;
-    if (bpTurns(plate.solid, x, y) == 1)
-        r = bpFreeRoom(plate, walls, near, o, x, y, most);
+    var r = bpFreeRoom(plate, walls, near, o, x, y, most);
     var step = o.size / 8;
     for (var pass = 0; pass < 40 && step > 0.05 && r < most - 1e-6; pass += 1)
     {
@@ -2868,19 +2944,33 @@ function bpClimb(plate is map, circles is array, o is map, x0 is number, y0 is n
     return [x, y, r];
 }
 
-// The largest circle at (x, y) clear of the walls, the other circles and its own mirror images.
-function bpFreeRoom(plate is map, walls is array, circles is array, o is map, x is number, y is number, most is number) returns number
+// The largest circle at (x, y) clear of the walls, the pockets and its own mirror images.
+// Negative inside a pocket or closer to something than allowed.
+function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is number, y is number, most is number) returns number
 {
     var r = most;
     if (plate.sx && x != plate.mx)
         r = min(r, x - plate.mx - o.rib / 2);
     if (plate.sy && y != plate.my)
         r = min(r, y - plate.my - o.rib / 2);
-    for (var c in circles)
-        r = min(r, sqrt((x - c[0]) * (x - c[0]) + (y - c[1]) * (y - c[1])) - c[2] - o.rib);
     for (var w in walls)
-        if (x > w.bounds[0] - max(r, 0) && x < w.bounds[2] + max(r, 0) && y > w.bounds[1] - max(r, 0) && y < w.bounds[3] + max(r, 0))
+    {
+        const e = max(r, 0);
+        if (x > w.bounds[0] - e && x < w.bounds[2] + e && y > w.bounds[1] - e && y < w.bounds[3] + e)
             r = min(r, bpDist(w.c, x, y) - w.d + o.radius);
+    }
+    for (var p in cut)
+    {
+        const e = max(r, 0) + o.rib;
+        if (x < p.bounds[0] - e || x > p.bounds[2] + e || y < p.bounds[1] - e || y > p.bounds[3] + e)
+            continue;
+        var d = 1e9;
+        for (var c in p.curves)
+            d = min(d, bpDist(c, x, y));
+        if (x > p.bounds[0] && x < p.bounds[2] && y > p.bounds[1] && y < p.bounds[3] && bpTurns(p.curves, x, y) == 1)
+            d = -d;
+        r = min(r, d - o.rib);
+    }
     return r;
 }
 
