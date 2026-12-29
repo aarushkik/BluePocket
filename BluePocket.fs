@@ -1,6 +1,5 @@
-FeatureScript 2180;
-import(path : "onshape/std/geometry.fs", version : "2180.0");
-import(path : "onshape/std/sketch.fs", version : "2180.0");
+FeatureScript 3149;
+import(path : "onshape/std/common.fs", version : "3149.0");
 
 // BluePocket: lightening pockets for plates, in one feature.
 // Pick a flat face, pick a pattern, done. Holes, slots and edges are kept clear automatically.
