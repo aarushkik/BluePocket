@@ -1539,7 +1539,7 @@ function bpHoleStruts(plate is map, o is map) returns array
         spacing = append(spacing, nearest);
     }
     // Shortest first, leaving out struts that run close beside one already there: a bundle of them
-    // would only make a solid slab. Equal lengths are judged together, which keeps mirrored plates mirrored.
+    // would only make a solid slab. A strut and its mirror images stand or fall together.
     var out = [];
     const gap = o.strut + 2 * o.radius + 0.2 * o.size;
     var last = -1;
@@ -1548,23 +1548,38 @@ function bpHoleStruts(plate is map, o is map) returns array
         if (len < last + 1e-3)
             continue;
         last = len;
-        var fresh = [];
+        var same = [];
         for (var p in pairs)
+            if (p.c.len >= len - 1e-9 && p.c.len < len + 1e-3)
+                same = append(same, p);
+        var done = {};
+        for (var k = 0; k < size(same); k += 1)
         {
-            if (p.c.len < len - 1e-9 || p.c.len >= len + 1e-3)
+            if (done[k] != undefined)
                 continue;
+            const mids = bpImages(plate, (same[k].c.x0 + same[k].c.x1) / 2, (same[k].c.y0 + same[k].c.y1) / 2);
+            var group = [];
             var alone = true;
-            for (var q in out)
-                if (bpBeside(p.c, q, gap))
-                    alone = false;
-            if (alone)
-                fresh = append(fresh, p);
-        }
-        for (var p in fresh)
-        {
-            out = append(out, p.c);
-            ways[p.i] = append(ways[p.i], [p.c.x1 - p.c.x0, p.c.y1 - p.c.y0]);
-            ways[p.j] = append(ways[p.j], [p.c.x0 - p.c.x1, p.c.y0 - p.c.y1]);
+            for (var m = k; m < size(same); m += 1)
+            {
+                const c = same[m].c;
+                const turned = abs(abs(c.ux) - abs(same[k].c.ux)) + abs(abs(c.uy) - abs(same[k].c.uy));
+                if (done[m] != undefined || turned > 1e-3 || bpGap2(mids, (c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2) > 1e-4)
+                    continue;
+                done[m] = true;
+                group = append(group, same[m]);
+                for (var q in out)
+                    if (bpBeside(c, q, gap))
+                        alone = false;
+            }
+            if (!alone)
+                continue;
+            for (var p in group)
+            {
+                out = append(out, p.c);
+                ways[p.i] = append(ways[p.i], [p.c.x1 - p.c.x0, p.c.y1 - p.c.y0]);
+                ways[p.j] = append(ways[p.j], [p.c.x0 - p.c.x1, p.c.y0 - p.c.y1]);
+            }
         }
     }
     for (var i = 0; i < n && o.pattern == "FRAME"; i += 1)
@@ -1764,7 +1779,7 @@ function bpSpokeCells(plate is map, o is map, layout is number) returns array
     const w = (reach - hub) / rings;
     var n = o.spokes;
     if (n < 3)
-        n = 2 * max(2, round(BP_TAU * (hub + 0.6 * w) / o.size / 2));
+        n = 2 * max(2, round(BP_TAU * (hub + 0.75 * w) / o.size / 2));
     if (plate.sy && n % 2 == 1)
         n += 1;
     const phase = layout % 2 == 0 ? 0 : 0.5;
@@ -2275,6 +2290,7 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
     {
         const q = polys[i];
         var best = q.p;
+        var reached = 0;
         for (var reach in [far, far / 2, far / 4, far / 8])
         {
             var p = [];
@@ -2305,10 +2321,41 @@ function bpReachOut(plate is map, nodes is array, polys is array, far is number)
             if (convex)
             {
                 best = p;
+                reached = reach;
                 break;
             }
         }
         out = append(out, best);
+        // What is left past a side that could not be stretched all the way becomes a cell of its own.
+        for (var k = 0; k < size(q.ids) && reached < far; k += 1)
+        {
+            if (!open[i][k])
+                continue;
+            const m = (k + 1) % size(q.ids);
+            var d = [];
+            for (var e in [k, m])
+            {
+                var v = pull[q.ids[e]];
+                if (plate.sx && q.p[e][0] == plate.mx)
+                    v = [0, v[1]];
+                if (plate.sy && q.p[e][1] == plate.my)
+                    v = [v[0], 0];
+                const len = max(1e-9, sqrt(v[0] * v[0] + v[1] * v[1]));
+                d = append(d, [v[0] / len, v[1] / len]);
+            }
+            for (var reach in [2 * far, far, far / 2])
+            {
+                if (reach <= reached)
+                    continue;
+                const p = [[q.p[k][0] - reached * d[0][0], q.p[k][1] - reached * d[0][1]], [q.p[k][0] - reach * d[0][0], q.p[k][1] - reach * d[0][1]],
+                        [q.p[m][0] - reach * d[1][0], q.p[m][1] - reach * d[1][1]], [q.p[m][0] - reached * d[1][0], q.p[m][1] - reached * d[1][1]]];
+                if (min(min(bpAngle(p, 0), bpAngle(p, 1)), min(bpAngle(p, 2), bpAngle(p, 3))) > 1e-3)
+                {
+                    out = append(out, p);
+                    break;
+                }
+            }
+        }
     }
     return out;
 }
