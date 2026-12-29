@@ -2597,7 +2597,7 @@ function bpWholeCell(plate is map, o is map) returns array
 
 // Round holes. In the open each sits in the middle of its cell; next to an edge or a hole it slides
 // and grows to use the room there is.
-function bpCirclePocket(cell is map, plate is map, o is map) returns map
+function bpCirclePocket(cell is map, plate is map, o is map, search is boolean) returns map
 {
     const none = { "pockets" : [], "failed" : 0 };
     const even = o.size / 2 - o.rib / 2;
@@ -2620,6 +2620,8 @@ function bpCirclePocket(cell is map, plate is map, o is map) returns map
     var x = cell.x;
     var y = cell.y;
     var r = bpTurns(plate.solid, x, y) == 1 ? bpRoom(edges, walls, o, x, y, even) : 0;
+    if (r < even - 1e-6 && !search)
+        return none;
     if (r < even - 1e-6)
     {
         // Start from the best of a few spots, then walk uphill.
@@ -2688,21 +2690,24 @@ function bpRoom(edges is array, walls is array, o is map, x is number, y is numb
 
 function bpMake(cell is map, plate is map, o is map) returns map
 {
-    var made = o.pattern == "CIRCLE" ? bpCirclePocket(cell, plate, o) : bpCellPockets(cell, plate, o);
-    if (o.pattern == "CIRCLE" && o.fitted)
+    var made = { "pockets" : [], "failed" : 0 };
+    if (o.pattern != "CIRCLE")
+        made = bpCellPockets(cell, plate, o);
+    else
     {
-        // Where no full circle fits, follow the border with one smooth rounded pocket instead.
-        const even = o.size / 2 - o.rib / 2;
-        const round = size(made.pockets) > 0 ? made.pockets[0].area : 0;
-        // (0.87 is the area of a regular cell of size 1: a larger one has been stretched to the border.)
-        if (round < 0.97 * BP_TAU / 2 * even * even || bpPolyArea(cell.poly) > 0.88 * o.size * o.size)
+        made = bpCirclePocket(cell, plate, o, !o.fitted);
+        // Where no full circle fits, or the cell was stretched to the border, one smooth rounded pocket
+        // follows the border instead. (0.87 is the area of a regular cell of size 1.)
+        if (o.fitted && (size(made.pockets) == 0 || bpPolyArea(cell.poly) > 0.88 * o.size * o.size))
         {
             const near = { "field" : plate.soft, "bounds" : plate.bounds, "solid" : plate.solid, "thin" : plate.thin };
             var smooth = o;
             smooth.radius = plate.softer;
             const other = bpCellPockets(cell, near, smooth);
-            if (other.failed == 0 && size(other.pockets) == 1 && other.pockets[0].area > 1.1 * round)
+            if (other.failed == 0 && size(other.pockets) == 1 && (size(made.pockets) == 0 || other.pockets[0].area > 1.1 * made.pockets[0].area))
                 made = other;
+            else if (size(made.pockets) == 0)
+                made = bpCirclePocket(cell, plate, o, true);
         }
     }
     var area = 0;
