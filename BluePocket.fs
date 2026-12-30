@@ -62,8 +62,13 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
             isLength(definition.rib, { (millimeter) : [0.5, 5, 100], (inch) : 0.2 } as LengthBoundSpec);
             annotation { "Name" : "Border width" }
             isLength(definition.margin, { (millimeter) : [0.2, 6, 200], (inch) : 0.25 } as LengthBoundSpec);
-            annotation { "Name" : "Ring around holes" }
-            isLength(definition.ring, { (millimeter) : [0.2, 3, 100], (inch) : 0.125 } as LengthBoundSpec);
+            annotation { "Name" : "Different ring around holes", "Default" : false, "Description" : "Off: as wide as the struts." }
+            definition.ownRing is boolean;
+            if (definition.ownRing)
+            {
+                annotation { "Name" : "Ring width" }
+                isLength(definition.ring, { (millimeter) : [0.2, 5, 100], (inch) : 0.2 } as LengthBoundSpec);
+            }
             annotation { "Name" : "Corner radius", "Description" : "At least the radius of your end mill." }
             isLength(definition.radius, { (millimeter) : [0, 3, 50], (inch) : 0.125 } as LengthBoundSpec);
         }
@@ -220,13 +225,13 @@ export const bluePocket = defineFeature(function(context is Context, id is Id, d
 function bpOptions(definition is map) returns map
 {
     // strut, border, ring, corner radius
-    var widths = [5, 6, 3, 3];
+    var widths = [5, 6, 5, 3];
     if (definition.strutSize == StrutSize.LIGHT)
-        widths = [3, 5, 2, 2];
+        widths = [3, 5, 3, 2];
     if (definition.strutSize == StrutSize.HEAVY)
-        widths = [8, 9, 4, 4];
+        widths = [8, 9, 8, 4];
     if (definition.strutSize == StrutSize.CUSTOM)
-        widths = [definition.rib / millimeter, definition.margin / millimeter, definition.ring / millimeter, definition.radius / millimeter];
+        widths = [definition.rib / millimeter, definition.margin / millimeter, (definition.ownRing ? definition.ring : definition.rib) / millimeter, definition.radius / millimeter];
     const patterns = { PocketPattern.HEXAGON : "HEXAGON", PocketPattern.TRIANGLE : "TRIANGLE", PocketPattern.ISOGRID : "ISOGRID",
             PocketPattern.VORONOI : "VORONOI", PocketPattern.SQUARE : "SQUARE", PocketPattern.DIAMOND : "DIAMOND",
             PocketPattern.SPOKES : "SPOKES", PocketPattern.CIRCLE : "CIRCLE", PocketPattern.FRAME : "FRAME" };
@@ -766,11 +771,13 @@ function bpAddLoop(field is map, loop is array, gap is number) returns map
     var walls = field.walls;
     var curves = field.curves;
     const n = size(loop);
+    // A strut is a loop of two: there and back.
+    const both = n == 2 && loop[0].arc == loop[1].arc && (!loop[0].arc || (loop[0].cx == loop[1].cx && loop[0].cy == loop[1].cy && loop[0].r == loop[1].r && loop[0].sw * loop[1].sw < 0));
     for (var i = 0; i < n; i += 1)
     {
         const c = loop[i];
         const b = bpBox(c);
-        walls = append(walls, { "c" : c, "d" : d, "bounds" : [b[0] - d, b[1] - d, b[2] + d, b[3] + d] });
+        walls = append(walls, { "c" : c, "d" : d, "both" : both, "bounds" : [b[0] - d, b[1] - d, b[2] + d, b[3] + d] });
         var off = undefined;
         if (!c.arc)
             off = bpSeg(c.x0 - d * c.uy, c.y0 + d * c.ux, c.x1 - d * c.uy, c.y1 + d * c.ux);
@@ -1514,7 +1521,7 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     var field = bpEmptyField();
     // The same clearances for the rounder corners of holes that are fitted to the border.
     var soft = bpEmptyField();
-    const softer = max(o.radius, (max(o.size, bpLeastSize(o)) - o.rib) / 4);
+    const softer = max(o.radius, (max(o.size, bpLeastSize(o)) - o.rib) / 7);
     var solid = [];
     var holes = [];
     var outline = [];
@@ -1542,9 +1549,11 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
             solid = append(solid, c);
     }
     var extra = struts;
+    var solids = [];
     for (var raw in kept.loops)
     {
         const loop = bpArea(raw) < 0 ? raw : bpFlip(raw);
+        solids = append(solids, loop);
         field = bpAddLoop(field, loop, o.radius);
         soft = bpAddLoop(soft, loop, softer);
         for (var c in bpWeld(loop))
@@ -1560,11 +1569,12 @@ function bpPlate(edges is array, keeps is array, struts is array, o is map) retu
     sx = sx && bpIsMirrored(solid, 0, mx, 2e-3) && bpIsMirrored(extra, 0, mx, 2e-3);
     sy = sy && bpIsMirrored(solid, 1, my, 2e-3) && bpIsMirrored(extra, 1, my, 2e-3);
     var plate = { "error" : "", "field" : field, "soft" : soft, "softer" : softer, "solid" : solid, "holes" : holes, "outline" : outline, "bounds" : bounds,
-        "area" : area, "mx" : mx, "my" : my, "sx" : sx, "sy" : sy };
+        "area" : area, "mx" : mx, "my" : my, "sx" : sx, "sy" : sy, "keeps" : solids };
     var all = struts;
     if (o.connect || o.pattern == "FRAME")
         for (var s in bpHoleStruts(plate, o))
             all = append(all, s);
+    plate.struts = all;
     // The thinnest a wall between two pockets may be.
     plate.thin = size(all) > 0 ? min(o.rib, o.strut) : o.rib;
     // Widths differ by a hair so struts drawn over each other never share an edge exactly.
@@ -1609,6 +1619,7 @@ function bpHoleStruts(plate is map, o is map) returns array
     var lengths = [];
     var spacing = []; // distance to the nearest other hole
     var ways = []; // directions of the struts at each hole
+    var along = [];
     for (var i = 0; i < n; i += 1)
     {
         const a = nodes[i];
@@ -1627,13 +1638,20 @@ function bpHoleStruts(plate is map, o is map) returns array
             for (var k = 0; k < n && free; k += 1)
                 if (k != i && k != j && (nodes[k].x - a.x) * (nodes[k].x - b.x) + (nodes[k].y - a.y) * (nodes[k].y - b.y) < -1e-4 * d2)
                     free = false;
-            if (free)
+            if (free && bpHugsEdge(plate, o, a, b))
+                along = append(along, [i, j]); // the border itself joins these two
+            else if (free)
             {
                 pairs = append(pairs, { "i" : i, "j" : j, "c" : bpSeg(a.x, a.y, b.x, b.y) });
                 lengths = append(lengths, sqrt(d2));
             }
         }
         spacing = append(spacing, nearest);
+    }
+    for (var e in along)
+    {
+        ways[e[0]] = append(ways[e[0]], [nodes[e[1]].x - nodes[e[0]].x, nodes[e[1]].y - nodes[e[0]].y]);
+        ways[e[1]] = append(ways[e[1]], [nodes[e[0]].x - nodes[e[1]].x, nodes[e[0]].y - nodes[e[1]].y]);
     }
     // Shortest first, leaving out struts that run close beside one already there: a bundle of them
     // would only make a solid slab. A strut and its mirror images stand or fall together.
@@ -1728,6 +1746,21 @@ function bpHoleStruts(plate is map, o is map) returns array
                 out = append(out, bpSeg(nodes[i].x, nodes[i].y, nodes[i].x - f * w[0], nodes[i].y - f * w[1]));
             }
     return out;
+}
+
+// Does a strut from hole to hole run along the border, with no room for a pocket in between?
+function bpHugsEdge(plate is map, o is map, a is map, b is map) returns boolean
+{
+    const near = o.margin + o.strut / 2 + 2 * max(o.radius, sqrt(2 * o.minArea / BP_TAU));
+    for (var t in [0, 0.25, 0.5, 0.75, 1])
+    {
+        var gap = 1e9;
+        for (var c in plate.outline)
+            gap = min(gap, bpDist(c, a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)));
+        if (gap > near)
+            return false;
+    }
+    return true;
 }
 
 // Do two struts run in nearly the same direction, side by side, less than `gap` apart?
@@ -2127,374 +2160,1758 @@ function bpCentroid(p is array) returns array
     return [o[0] + x / a / 3, o[1] + y / a / 3];
 }
 
-// A mesh node is [x, y, may move left-right, may move up-down].
-function bpAddNode(nodes is array, x is number, y is number, gap is number, moveX is boolean, moveY is boolean) returns array
+// ---------------------------------------------------------------------------------------------
+// Triangles: every pocket has three sides, straight or following a round edge, and rounded corners.
+
+// Where two lines [nx, ny, distance from the origin] cross.
+function bpMeet(a is array, b is array) returns array
 {
-    if (bpGap2(nodes, x, y) < gap * gap)
-        return nodes;
-    return append(nodes, [x, y, moveX, moveY]);
+    const cr = a[0] * b[1] - a[1] * b[0];
+    if (abs(cr) < 1e-9)
+        return [1e9, 1e9];
+    return [(a[2] * b[1] - b[2] * a[1]) / cr, (a[0] * b[2] - b[0] * a[2]) / cr];
 }
 
-// Triangles with their corners on the holes, so struts run from hole to hole and to the border.
-function bpTriangleCells(plate is map, o is map, layout is number) returns array
+// The points of nearby edges a triangle has to stay clear of, as [x, y, how far].
+function bpSpots(walls is array, sides is array, o is map) returns array
 {
-    const s = 1.45 * o.size;
+    var out = [];
+    var last = undefined;
+    for (var w in walls)
+    {
+        const c = w.c;
+        const far = max(w.d - o.radius, 2e-3);
+        // A strut is listed once in each direction.
+        const again = w.both && last != undefined && last.x0 == c.x1 && last.y0 == c.y1 && last.x1 == c.x0 && last.y1 == c.y0;
+        last = again ? undefined : c;
+        if (again)
+            continue;
+        if (!c.arc)
+        {
+            var t0 = 0;
+            var t1 = c.len;
+            for (var s in sides)
+            {
+                const room = s[2] + far - s[0] * c.x0 - s[1] * c.y0;
+                const v = s[0] * c.ux + s[1] * c.uy;
+                if (abs(v) < 1e-9)
+                    t1 = room > 1e-4 ? t1 : -1;
+                else if (v > 0)
+                    t1 = min(t1, room / v);
+                else
+                    t0 = max(t0, room / v);
+            }
+            if (t1 < t0)
+                continue;
+            out = append(out, [c.x0 + t0 * c.ux, c.y0 + t0 * c.uy, far]);
+            if (t1 - t0 > 1e-3)
+                out = append(out, [c.x0 + t1 * c.ux, c.y0 + t1 * c.uy, far]);
+            continue;
+        }
+        if (c.sw > 0 && !w.both)
+            continue; // the material is inside this arc: only the corners can come too close
+        if (c.sw < -3 && !w.both)
+        {
+            out = append(out, [c.cx, c.cy, c.r + far]);
+            continue;
+        }
+        const n = max(1, ceil(abs(c.sw) / (2 * sqrt(0.1 / max(c.r, 0.1)))));
+        for (var i = 0; i <= n; i += 1)
+        {
+            const p = bpAt(c, i / n);
+            var close = true;
+            for (var s in sides)
+                close = close && s[0] * p[0] + s[1] * p[1] < s[2] + far + 0.06;
+            if (close)
+                out = append(out, [p[0], p[1], far + 0.05]);
+        }
+    }
+    return out;
+}
+
+// Turns one side of a triangle as little as needed to clear some points, keeping the most area.
+// The new side stays inside the old one.
+function bpTurnSide(line is array, before is array, after is array, spots is array, fixed is boolean) returns array
+{
+    const a = bpMeet(before, line);
+    const b = bpMeet(line, after);
+    const top = bpMeet(after, before);
+    var best = line;
+    var most = 0;
+    var from = 0;
+    for (var pass in (fixed ? [0] : [0, 1, 2]))
+    {
+        const step = [0.12, 0.04, 0.0133][pass];
+        const mid = from;
+        for (var i = (fixed ? 0 : (pass == 0 ? -8 : -2)); i <= (fixed ? 0 : (pass == 0 ? 8 : 2)); i += 1)
+        {
+            const g = mid + i * step;
+            const nx = line[0] * bpCos(g) - line[1] * bpSin(g);
+            const ny = line[0] * bpSin(g) + line[1] * bpCos(g);
+            var off = min(nx * a[0] + ny * a[1], nx * b[0] + ny * b[1]);
+            for (var s in spots)
+                off = min(off, nx * s[0] + ny * s[1] - s[2]);
+            const h = off - nx * top[0] - ny * top[1];
+            const u = nx * (a[0] - top[0]) + ny * (a[1] - top[1]);
+            const v = nx * (b[0] - top[0]) + ny * (b[1] - top[1]);
+            if (h > 0 && u > 0 && v > 0 && h * h / (u * v) > most)
+            {
+                most = h * h / (u * v);
+                best = [nx, ny, off];
+                from = g;
+            }
+        }
+    }
+    return most > 0 ? best : [line[0], line[1], -1e9];
+}
+
+// A rounded triangle from its three lines. hold[0-2]: points each side clears, hold[3-5]: points
+// each corner clears by being rounder, hold[6-8]: a round spot at the corner that the pocket curves
+// around. fold: the corner on the mirror line, or -1.
+function bpShape(lines is array, hold is array, o is map, fold is number, mirror is array) returns map
+{
+    const bad = { "ok" : false, "area" : 0 };
+    var s = lines;
+    for (var k = 0; k < 3; k += 1)
+    {
+        if (size(hold[k]) == 0)
+            continue;
+        if (fold >= 0 && k == (fold + 2) % 3)
+        {
+            const q = s[fold];
+            s[k] = [q[0] * mirror[0], q[1] * mirror[1], q[2] + (mirror[0] - 1) * q[0] * mirror[2] + (mirror[1] - 1) * q[1] * mirror[3]];
+        }
+        else
+            s[k] = bpTurnSide(s[k], s[(k + 2) % 3], s[(k + 1) % 3], hold[k], fold >= 0 && k == (fold + 1) % 3);
+    }
+    if (fold == 1 || fold == 2)
+    {
+        // The second of the two mirrored sides came first above.
+        const q = s[fold];
+        const k = (fold + 2) % 3;
+        s[k] = [q[0] * mirror[0], q[1] * mirror[1], q[2] + (mirror[0] - 1) * q[0] * mirror[2] + (mirror[1] - 1) * q[1] * mirror[3]];
+    }
+    var tips = [];
+    var area = 0;
+    for (var k = 0; k < 3; k += 1)
+    {
+        const a = s[(k + 2) % 3];
+        const b = s[k];
+        const cr = a[0] * b[1] - a[1] * b[0];
+        const dt = a[0] * b[0] + a[1] * b[1];
+        if (cr < 1e-3)
+            return bad;
+        const v = bpMeet(a, b);
+        const m = [(a[0] + b[0]) / (1 + dt), (a[1] + b[1]) / (1 + dt)];
+        const f = 2 / (1 + dt) - 1;
+        var r = o.radius > 5e-3 ? 1.0001 * o.radius : 0;
+        for (var q in hold[3 + k])
+        {
+            const ux = v[0] - q[0];
+            const uy = v[1] - q[1];
+            const g = ux * m[0] + uy * m[1] + q[2];
+            const e = g * g - f * (ux * ux + uy * uy - q[2] * q[2]);
+            if (e > 0)
+                r = max(r, (g + sqrt(e)) / f);
+        }
+        const half = cr / (1 + dt); // tangent of half the turn
+        var tip = { "x" : v[0] - r * m[0], "y" : v[1] - r * m[1], "r" : r, "v" : v, "before" : r * half, "after" : r * half, "notch" : undefined };
+        if (size(hold[6 + k]) > 1 || (size(hold[6 + k]) == 1 && size(hold[3 + k]) > 0))
+            return bad;
+        if (size(hold[6 + k]) == 1)
+        {
+            // How far along both sides the round spot reaches.
+            const q = hold[6 + k][0];
+            const ux = v[0] - q[0];
+            const uy = v[1] - q[1];
+            const e = ux * ux + uy * uy - q[2] * q[2];
+            if (e >= 0)
+                return bad;
+            const g0 = ux * a[1] - uy * a[0]; // back along the side before
+            const g1 = uy * b[0] - ux * b[1]; // on along the side after
+            const t0 = sqrt(g0 * g0 - e) - g0;
+            const t1 = sqrt(g1 * g1 - e) - g1;
+            const chord = sqrt(t0 * t0 + t1 * t1 + 2 * t0 * t1 * dt);
+            const g = min(1, chord / 2 / q[2]);
+            const lens = bpAtan2(g, sqrt(1 - g * g));
+            tip.notch = q;
+            tip.before = t0 + 1.2 * r;
+            tip.after = t1 + 1.2 * r;
+            area -= t0 * t1 * cr / 2 + q[2] * q[2] * (lens - g * sqrt(1 - g * g)) + 0.5 * r * r;
+        }
+        else
+            area -= r * r * (half - bpAtan2(cr, dt) / 2);
+        tips = append(tips, tip);
+    }
+    var twice = 0;
+    var around = 0;
+    for (var k = 0; k < 3; k += 1)
+    {
+        const a = tips[k];
+        const b = tips[(k + 1) % 3];
+        around += (b.v[1] - a.v[1]) * s[k][0] - (b.v[0] - a.v[0]) * s[k][1];
+        // Along the side, from the end of one corner to the start of the next.
+        if ((b.v[1] - a.v[1]) * s[k][0] - (b.v[0] - a.v[0]) * s[k][1] < a.after + b.before + 0.01)
+            return bad;
+        twice += a.v[0] * b.v[1] - a.v[1] * b.v[0];
+    }
+    // A corner that curves round a spot must leave room for the tool on the other side of the pocket.
+    for (var k = 0; k < 3; k += 1)
+    {
+        const q = tips[k].notch;
+        if (q == undefined)
+            continue;
+        const far = s[(k + 1) % 3];
+        if (far[2] - far[0] * q[0] - far[1] * q[1] < q[2] + 2 * o.radius + 0.01)
+            return bad;
+        const g = tips[(k + 1) % 3].notch;
+        if (g != undefined && (g[0] - q[0]) * (g[0] - q[0]) + (g[1] - q[1]) * (g[1] - q[1]) < (g[2] + q[2] + 2 * o.radius) * (g[2] + q[2] + 2 * o.radius))
+            return bad;
+    }
+    // Rounder than this it stops looking like a triangle.
+    const most = max(1.6 * o.radius, 0.4 * twice / around);
+    for (var t in tips)
+        if (t.r > most && t.r > 1.001 * o.radius)
+            return bad;
+    return { "ok" : true, "sides" : s, "tips" : tips, "area" : area + twice / 2 };
+}
+
+// How far a rounded triangle is from a point; negative inside.
+function bpShapeGap(shape is map, x is number, y is number) returns number
+{
+    var far = -1e9;
+    for (var t in shape.tips)
+        if (t.notch != undefined && abs(t.notch[0] - x) + abs(t.notch[1] - y) < 1e-6)
+            return 1e9;
+    for (var k = 0; k < 3; k += 1)
+    {
+        const a = shape.sides[(k + 2) % 3];
+        const b = shape.sides[k];
+        const t = shape.tips[k];
+        const dx = x - t.x;
+        const dy = y - t.y;
+        if (a[0] * dy - a[1] * dx > 0 && dx * b[1] - dy * b[0] > 0)
+            return sqrt(dx * dx + dy * dy) - t.r;
+        far = max(far, b[0] * x + b[1] * y - b[2]);
+    }
+    return far;
+}
+
+// The pocket for a triangular cell: the largest rounded triangle that clears everything.
+function bpTrianglePocket(cell is map, plate is map, o is map) returns map
+{
+    const none = { "pockets" : [], "failed" : 0 };
+    const p = cell.poly;
+    var lines = [];
+    for (var k = 0; k < 3; k += 1)
+    {
+        const a = p[k];
+        const b = p[(k + 1) % 3];
+        const len = sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+        if (len < 1e-6)
+            return none;
+        const nx = (b[1] - a[1]) / len;
+        const ny = (a[0] - b[0]) / len;
+        lines = append(lines, [nx, ny, nx * a[0] + ny * a[1] - o.rib / 2]);
+    }
+    const c = bpCentroid(p);
+    if (bpTurns(plate.solid, c[0], c[1]) != 1 || !bpShape(lines, [[], [], [], [], [], [], [], [], []], o, -1, []).ok)
+        return none;
+    var e = max(o.margin, o.rib);
+    // A round edge reaches out beyond its side.
+    for (var k = 0; k < 3; k += 1)
+        if (cell.arcs[k] != undefined && cell.arcs[k].sw > 0)
+        {
+            const b = p[(k + 1) % 3];
+            const half2 = ((b[0] - p[k][0]) * (b[0] - p[k][0]) + (b[1] - p[k][1]) * (b[1] - p[k][1])) / 4;
+            e += cell.arcs[k].r - sqrt(max(0, cell.arcs[k].r * cell.arcs[k].r - half2));
+        }
+    const around = [min(p[0][0], min(p[1][0], p[2][0])) - e, min(p[0][1], min(p[1][1], p[2][1])) - e,
+            max(p[0][0], max(p[1][0], p[2][0])) + e, max(p[0][1], max(p[1][1], p[2][1])) + e];
+    var walls = [];
+    for (var w in plate.field.walls)
+        if (!bpApart(w.bounds, around, 0))
+            walls = append(walls, w);
+    // A cell across a mirror line keeps its two halves the same.
+    var fold = -1;
+    var mirror = [];
+    if (cell.onX || cell.onY)
+    {
+        if (cell.onX && cell.onY)
+            return none;
+        for (var k = 0; k < 3; k += 1)
+            if (abs(p[k][cell.onX ? 0 : 1] - (cell.onX ? plate.mx : plate.my)) < 1e-6)
+                fold = k;
+        if (fold < 0)
+            return none;
+        mirror = cell.onX ? [-1, 1, plate.mx, plate.my] : [1, -1, plate.mx, plate.my];
+    }
+    var best = none;
+    var most = 0;
+    // First with a side bent along a round edge, then with straight sides only.
+    for (var bend in [0, 1, 2, 3])
+    {
+        const edge = bend < 3 ? cell.arcs[bend] : undefined;
+        if ((bend < 3 && edge == undefined) || (bend == 3 && most > 0))
+            continue;
+        var others = [];
+        for (var w in walls)
+            if (edge == undefined || !w.c.arc || abs(w.c.cx - edge.cx) + abs(w.c.cy - edge.cy) + abs(w.c.r - edge.r) > 1e-6)
+                others = append(others, w);
+        const spots = bpSpots(others, lines, o);
+        var hold = [[], [], [], [], [], [], [], [], []];
+        var shape = bpShape(lines, hold, o, fold, mirror);
+        for (var step = 0; step < 14 && shape.ok; step += 1)
+        {
+            var worst = 1e-4;
+            var spot = undefined;
+            for (var q in spots)
+            {
+                const close = q[2] - bpShapeGap(shape, q[0], q[1]);
+                if (close > worst)
+                {
+                    worst = close;
+                    spot = q;
+                }
+            }
+            if (spot == undefined)
+                break;
+            var next = { "ok" : false, "area" : 0 };
+            var held = hold;
+            for (var k = 0; k < 9; k += 1)
+            {
+                var trial = hold;
+                trial[k] = append(trial[k], spot);
+                if (fold >= 0)
+                {
+                    // The same on the other side of the mirror line.
+                    const twin = [spot[0] * mirror[0] + (1 - mirror[0]) * mirror[2], spot[1] * mirror[1] + (1 - mirror[1]) * mirror[3], spot[2]];
+                    const m = k < 3 ? (2 * fold + 5 - k) % 3 : (k < 6 ? 3 : 6) + (2 * fold + 9 - k) % 3;
+                    if (m != k || abs(twin[0] - spot[0]) + abs(twin[1] - spot[1]) > 1e-6)
+                        trial[m] = append(trial[m], twin);
+                }
+                const made = bpShape(lines, trial, o, fold, mirror);
+                if (made.ok && made.area > next.area && spot[2] - bpShapeGap(made, spot[0], spot[1]) < 1e-4)
+                {
+                    next = made;
+                    held = trial;
+                }
+            }
+            shape = next;
+            hold = held;
+        }
+        if (!shape.ok)
+            continue;
+        const curves = bpShapeCurves(shape, bend, edge, o);
+        if (size(curves) == 0 || (edge != undefined && bpReach(curves, lines, bend) > 1e-3))
+            continue;
+        const area = bpArea(curves);
+        if (area >= o.minArea && area > most && bpIsClear(plate, walls, curves, o))
+        {
+            most = area;
+            best = { "pockets" : [{ "curves" : curves, "area" : area }], "failed" : 0 };
+        }
+    }
+    return best;
+}
+
+// How far curves reach across the lines of a triangle, other than line `skip`.
+function bpReach(curves is array, lines is array, skip is number) returns number
+{
+    var most = -1e9;
+    for (var k in [0, 1, 2])
+    {
+        if (k == skip)
+            continue;
+        const s = lines[k];
+        for (var c in curves)
+        {
+            most = max(most, s[0] * c.x0 + s[1] * c.y0 - s[2]);
+            if (c.arc && c.sw > 0)
+            {
+                const t = bpArcT(c, bpAtan2(s[1], s[0]));
+                if (t > 0 && t < 1)
+                    most = max(most, s[0] * c.cx + s[1] * c.cy + c.r - s[2]);
+            }
+        }
+    }
+    return most;
+}
+
+// The pocket of a triangular cell. Where the ring of a hole reaches into it, the pocket curves around
+// that ring if this saves much more than a plain rounded triangle.
+function bpTriangleMake(cell is map, plate is map, o is map) returns map
+{
+    const plain = bpTrianglePocket(cell, plate, o);
+    const p = cell.poly;
+    const e = o.rib / 2;
+    var around = 0;
+    for (var k in [0, 1, 2])
+        around += sqrt((p[(k + 1) % 3][0] - p[k][0]) * (p[(k + 1) % 3][0] - p[k][0]) + (p[(k + 1) % 3][1] - p[k][1]) * (p[(k + 1) % 3][1] - p[k][1]));
+    // The pocket between three struts, with nothing else in the way.
+    const area = bpPolyArea(p);
+    const inner = 2 * area / around;
+    if (inner < e)
+        return plain;
+    var open = area * (inner - e) * (inner - e) / (inner * inner) - o.radius * o.radius * (around * around / 4 / area - BP_TAU / 2);
+    for (var k in [0, 1, 2])
+    {
+        const c = cell.arcs[k];
+        if (c == undefined)
+            continue;
+        // The slice between a side and the round edge along it.
+        const r = c.sw > 0 ? c.r - c.far : c.r + c.far;
+        const u = p[k];
+        const v = p[(k + 1) % 3];
+        const turn = bpAtan2(abs((u[0] - c.cx) * (v[1] - c.cy) - (u[1] - c.cy) * (v[0] - c.cx)), (u[0] - c.cx) * (v[0] - c.cx) + (u[1] - c.cy) * (v[1] - c.cy));
+        open += (c.sw > 0 ? 0.5 : -0.5) * r * r * (turn - bpSin(turn));
+    }
+    if (open <= 0)
+        return plain;
+    const have = size(plain.pockets) > 0 ? plain.pockets[0].area : 0;
+    if (have > 0.96 * open)
+        return plain;
+    var whole = cell;
+    // A side along the round edge of the plate: let that edge itself be the limit.
+    var poly = [];
+    for (var k in [0, 1, 2])
+    {
+        poly = append(poly, p[k]);
+        const c = cell.arcs[k];
+        const b = p[(k + 1) % 3];
+        if (c == undefined || c.sw < 0 || size(cell.arcs) != 3)
+            continue;
+        // Where the tangents of the strut along it meet.
+        const n0 = [p[k][0] - c.cx, p[k][1] - c.cy];
+        const n1 = [b[0] - c.cx, b[1] - c.cy];
+        if (n0[0] * n1[0] + n0[1] * n1[1] < -0.2 * c.r * c.r || n0[0] * n1[1] - n0[1] * n1[0] < 1e-6)
+            continue;
+        poly = append(poly, bpMeet([n0[0], n0[1], n0[0] * p[k][0] + n0[1] * p[k][1]], [n1[0], n1[1], n1[0] * b[0] + n1[1] * b[1]]));
+    }
+    whole.poly = poly;
+    const bent = bpCellPockets(whole, plate, o);
+    var cut = 0;
+    for (var b in bent.pockets)
+        cut += b.area;
+    // It stays a triangle, with three straight sides apart from curves around holes and round edges,
+    // unless that would leave a lot solid.
+    if (cut < 2 * have)
+        for (var b in bent.pockets)
+            if (bpSides(b.curves, 0.25 * sqrt(b.area)) > 3)
+                return plain;
+    if (bent.failed > 0 || cut < max((cell.filler == true ? 0.1 : 0.45) * open, 1.04 * have))
+        return plain;
+    return bent;
+}
+
+// How many different straight lines the longer edges of a pocket lie on.
+function bpSides(curves is array, least is number) returns number
+{
+    var lines = [];
+    for (var c in curves)
+    {
+        if (c.arc || c.len < least)
+            continue;
+        const d = c.uy * c.x0 - c.ux * c.y0;
+        var known = false;
+        for (var l in lines)
+            known = known || (abs(l[0] - c.ux) + abs(l[1] - c.uy) < 0.02 && abs(l[2] - d) < 0.1);
+        if (!known)
+            lines = append(lines, [c.ux, c.uy, d]);
+    }
+    return size(lines);
+}
+
+// The outline of a rounded triangle. Side `bend`, if any, follows the round edge `edge`.
+// Its edges are lines [nx, ny, distance] or circles { cx, cy, r, inside }, joined by rounded corners.
+function bpShapeCurves(shape is map, bend is number, edge, o is map) returns array
+{
+    var edges = [];
+    var joins = []; // the corner before each edge: [radius, a point it is near]
+    for (var k = 0; k < 3; k += 1)
+    {
+        const t = shape.tips[k];
+        if (t.notch != undefined)
+        {
+            edges = append(edges, { "cx" : t.notch[0], "cy" : t.notch[1], "r" : t.notch[2], "inside" : false });
+            joins = append(joins, [t.r, shape.tips[(k + 2) % 3].v]);
+            joins = append(joins, [t.r, shape.tips[(k + 1) % 3].v]);
+        }
+        else
+            joins = append(joins, [t.r, [t.x, t.y]]);
+        if (edge != undefined && k == bend)
+            edges = append(edges, { "cx" : edge.cx, "cy" : edge.cy, "r" : edge.sw > 0 ? edge.r - edge.far : edge.r + edge.far, "inside" : edge.sw > 0 });
+        else
+            edges = append(edges, { "line" : shape.sides[k] });
+    }
+    const n = size(edges);
+    var tips = [];
+    for (var i = 0; i < n; i += 1)
+    {
+        const tip = bpJoin(edges[(i + n - 1) % n], edges[i], joins[i][0], joins[i][1]);
+        if (size(tip) == 0)
+            return [];
+        tips = append(tips, tip);
+    }
+    var out = [];
+    for (var i = 0; i < n; i += 1)
+    {
+        // A corner is [x, y, radius, direction it starts in, direction it ends in, turn].
+        const a = tips[i];
+        const b = tips[(i + 1) % n];
+        const e = edges[i];
+        if (a[2] > 0)
+            out = append(out, bpArc(a[0], a[1], a[2], bpAtan2(a[3][1], a[3][0]), a[5]));
+        const x0 = a[0] + a[2] * a[4][0];
+        const y0 = a[1] + a[2] * a[4][1];
+        const x1 = b[0] + b[2] * b[3][0];
+        const y1 = b[1] + b[2] * b[3][1];
+        if (e.line != undefined)
+        {
+            if ((y1 - y0) * e.line[0] - (x1 - x0) * e.line[1] < 0.01)
+                return [];
+            out = append(out, bpSeg(x0, y0, x1, y1));
+            continue;
+        }
+        const a0 = bpAtan2(y0 - e.cy, x0 - e.cx);
+        const a1 = bpAtan2(y1 - e.cy, x1 - e.cx);
+        const sw = e.inside ? bpWrap(a1 - a0) : -bpWrap(a0 - a1);
+        if (abs(sw) > 2.8 || e.r * abs(sw) < 0.01)
+            return [];
+        out = append(out, bpArc(e.cx, e.cy, e.r, a0, sw));
+    }
+    return out;
+}
+
+// The rounded corner between two edges of a pocket, the one nearest to a point.
+function bpJoin(a is map, b is map, r is number, near is array) returns array
+{
+    var at = [];
+    if (a.line != undefined && b.line != undefined)
+        at = bpMeet([a.line[0], a.line[1], a.line[2] - r], [b.line[0], b.line[1], b.line[2] - r]);
+    else if (a.line == undefined && b.line == undefined)
+    {
+        // Two round edges.
+        const ra = a.inside ? a.r - r : a.r + r;
+        const rb = b.inside ? b.r - r : b.r + r;
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const d = sqrt(dx * dx + dy * dy);
+        if (d < 1e-6 || ra <= 0 || rb <= 0)
+            return [];
+        const m = (d * d + ra * ra - rb * rb) / (2 * d);
+        const h2 = ra * ra - m * m;
+        if (h2 <= 0)
+            return [];
+        var most = 1e18;
+        for (var h in [sqrt(h2), -sqrt(h2)])
+        {
+            const p = [a.cx + (m * dx - h * dy) / d, a.cy + (m * dy + h * dx) / d];
+            const g = (p[0] - near[0]) * (p[0] - near[0]) + (p[1] - near[1]) * (p[1] - near[1]);
+            if (g < most)
+            {
+                most = g;
+                at = p;
+            }
+        }
+    }
+    else
+    {
+        const s = a.line != undefined ? a.line : b.line;
+        const c = a.line != undefined ? b : a;
+        const reach = c.inside ? c.r - r : c.r + r;
+        const h = s[2] - r - s[0] * c.cx - s[1] * c.cy;
+        const q2 = reach * reach - h * h;
+        if (reach <= 0 || q2 <= 0)
+            return [];
+        var most = 1e18;
+        for (var q in [sqrt(q2), -sqrt(q2)])
+        {
+            const p = [c.cx + h * s[0] - q * s[1], c.cy + h * s[1] + q * s[0]];
+            const g = (p[0] - near[0]) * (p[0] - near[0]) + (p[1] - near[1]) * (p[1] - near[1]);
+            if (g < most)
+            {
+                most = g;
+                at = p;
+            }
+        }
+    }
+    var ways = [];
+    for (var e in [a, b])
+    {
+        if (e.line != undefined)
+        {
+            ways = append(ways, [e.line[0], e.line[1]]);
+            continue;
+        }
+        const f = (e.inside ? 1 : -1) / max(1e-9, sqrt((at[0] - e.cx) * (at[0] - e.cx) + (at[1] - e.cy) * (at[1] - e.cy)));
+        ways = append(ways, [(at[0] - e.cx) * f, (at[1] - e.cy) * f]);
+    }
+    const turn = bpAtan2(ways[0][0] * ways[1][1] - ways[0][1] * ways[1][0], ways[0][0] * ways[1][0] + ways[0][1] * ways[1][1]);
+    return turn < 0.02 ? [] : [at[0], at[1], r, ways[0], ways[1], turn];
+}
+
+// Whether an outline keeps its distance from everything near it and is all inside the plate.
+function bpIsClear(plate is map, walls is array, curves is array, o is map) returns boolean
+{
+    if (bpTurns(plate.solid, curves[0].x0, curves[0].y0) != 1)
+        return false;
+    const b = bpPocketBox({ "curves" : curves });
+    for (var w in walls)
+    {
+        if (bpApart(w.bounds, b, 0))
+            continue;
+        const far = max(w.d - o.radius, 2e-3);
+        if (bpTurns(curves, w.c.x0, w.c.y0) != 0)
+            return false;
+        for (var c in curves)
+            if (bpGapTo(c, w.c) < far - 1e-3)
+                return false;
+    }
+    return true;
+}
+
+// The distance between two curves, 0 where they cross.
+function bpGapTo(a is map, b is map) returns number
+{
+    for (var h in bpHits(a, b))
+        if (h[0] >= 0 && h[0] <= 1 && h[1] >= 0 && h[1] <= 1)
+            return 0;
+    var g = min(min(bpDist(a, b.x0, b.y0), bpDist(a, b.x1, b.y1)), min(bpDist(b, a.x0, a.y0), bpDist(b, a.x1, a.y1)));
+    if (a.arc && b.arc)
+    {
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const d = sqrt(dx * dx + dy * dy);
+        if (d < 1e-7)
+            return g;
+        for (var f in [a.r / d, -a.r / d])
+        {
+            const t = bpArcT(a, bpAtan2(dy * f, dx * f));
+            if (t >= 0 && t <= 1)
+                g = min(g, bpDist(b, a.cx + dx * f, a.cy + dy * f));
+        }
+    }
+    else if (a.arc)
+    {
+        const p = bpClosest(b, a.cx, a.cy);
+        g = min(g, bpDist(a, p[0], p[1]));
+    }
+    else if (b.arc)
+    {
+        const p = bpClosest(a, b.cx, b.cy);
+        g = min(g, bpDist(b, p[0], p[1]));
+    }
+    return g;
+}
+
+// The part of a curve between two places along it.
+function bpPart(c is map, t0 is number, t1 is number) returns map
+{
+    if (t0 == 0 && t1 == 1)
+        return c;
+    if (c.arc)
+        return bpArc(c.cx, c.cy, c.r, c.a0 + c.sw * t0, c.sw * (t1 - t0));
+    const a = bpAt(c, t0);
+    const b = bpAt(c, t1);
+    return bpSeg(a[0], a[1], b[0], b[1]);
+}
+
+// The runs of a loop on the side of the mirror lines that gets worked out.
+function bpRuns(plate is map, loop is array) returns map
+{
+    var parts = [];
+    var gaps = 0;
+    for (var c in loop)
+    {
+        var ts = [0, 1];
+        for (var axis in [0, 1])
+        {
+            if (!(axis == 0 ? plate.sx : plate.sy))
+                continue;
+            const mid = axis == 0 ? plate.mx : plate.my;
+            const line = axis == 0 ? bpSeg(mid, plate.bounds[1] - 1, mid, plate.bounds[3] + 1) : bpSeg(plate.bounds[0] - 1, mid, plate.bounds[2] + 1, mid);
+            for (var h in bpHits(c, line))
+                if (h[0] * c.len > 1e-4 && (1 - h[0]) * c.len > 1e-4)
+                    ts = append(ts, h[0]);
+        }
+        ts = bpSort(ts);
+        for (var i = 0; i + 1 < size(ts); i += 1)
+        {
+            if ((ts[i + 1] - ts[i]) * c.len < 1e-5)
+                continue;
+            const part = bpPart(c, ts[i], ts[i + 1]);
+            const m = bpAt(part, 0.5);
+            const kept = bpInBase(plate, m[0], m[1]);
+            gaps += kept ? 0 : 1;
+            parts = append(parts, kept ? part : undefined);
+        }
+    }
+    if (gaps == 0)
+        return { "closed" : true, "runs" : [parts] };
+    // Start just after a gap.
+    var from = 0;
+    for (var i = 0; i < size(parts); i += 1)
+        if (parts[i] == undefined)
+            from = i;
+    var runs = [];
+    var run = [];
+    for (var i = 1; i <= size(parts); i += 1)
+    {
+        const c = parts[(from + i) % size(parts)];
+        if (c != undefined)
+            run = append(run, c);
+        else if (size(run) > 0)
+        {
+            runs = append(runs, run);
+            run = [];
+        }
+    }
+    return { "closed" : false, "runs" : runs };
+}
+
+// Where struts meet at the bend from curve a to curve b: set back from both by d.
+function bpBend(a is map, b is map, d is number, s is number) returns array
+{
+    const n0 = bpRight(a, 1);
+    const n1 = bpRight(b, 0);
+    const cr = n0[0] * n1[1] - n0[1] * n1[0];
+    const dt = n0[0] * n1[0] + n0[1] * n1[1];
+    var x = (a.x1 + b.x0) / 2;
+    var y = (a.y1 + b.y0) / 2;
+    if (abs(a.x1 - b.x0) + abs(a.y1 - b.y0) > 1e-3)
+    {
+        // Short edges in between, such as a rounded or cut corner: use the corner they replace.
+        if (abs(cr) < 0.3 || dt < -0.85)
+            return [];
+        const p = bpMeet([n0[0], n0[1], n0[0] * a.x1 + n0[1] * a.y1], [n1[0], n1[1], n1[0] * b.x0 + n1[1] * b.y0]);
+        const u = (p[0] - a.x1) * -n0[1] + (p[1] - a.y1) * n0[0];
+        const v = (p[0] - b.x0) * n1[1] - (p[1] - b.y0) * n1[0];
+        if (u < -0.01 || v < -0.01 || max(u, v) > 0.8 * s)
+            return [];
+        x = p[0];
+        y = p[1];
+    }
+    const f = d / max(0.35, 1 + dt);
+    return [x - f * (n0[0] + n1[0]), y - f * (n0[1] + n1[1])];
+}
+
+// The corners of the triangles, and the edges between them that have to stay.
+function bpTriangleNodes(plate is map, o is map, layout is number, s is number) returns map
+{
     const mx = plate.mx;
     const my = plate.my;
+    // Closer together than this, two corners leave no room for a pocket between their struts.
+    const tight = min(0.45 * s, max(0.3 * s, 2.3 * (o.rib / 2 + o.radius + 0.5)));
     var nodes = [];
+    var slides = []; // the curve a corner may slide along, or undefined; free ones have an empty map
+    var ties = []; // [corner, corner, round edge between them or undefined]
+    var turns = {}; // corners of the plate where a pocket would not be a clean triangle: the hole there, or []
+    var loose = []; // holes that are not a corner themselves
+    var rims = [{ "loop" : plate.outline, "far" : o.margin }];
+    var hubs = [];
     for (var h in plate.holes)
-        if (h.r + o.ring < 0.45 * s && bpInBase(plate, h.x, h.y))
+    {
+        const far = h.big ? o.margin : o.ring;
+        if (h.r + far > 0.6 * s)
+            rims = append(rims, { "loop" : h.loop, "far" : far });
+        else
+            hubs = append(hubs, h);
+    }
+    for (var loop in plate.keeps)
+        rims = append(rims, { "loop" : loop, "far" : 0 });
+    // Corners of the outline and of large holes, set in the middle of the strut along them.
+    var edges = []; // long edges: [curve, set-back, clearance, corner at the start, corner at the end]
+    for (var rim in rims)
+    {
+        const d = rim.far - o.rib / 2;
+        const cut = bpRuns(plate, rim.loop);
+        for (var run in cut.runs)
         {
-            // Close to a mirror line but not on it: the line itself carries the strut.
-            const nearX = plate.sx && h.x - mx > 1e-5 && h.x - mx < 0.25 * s;
-            const nearY = plate.sy && h.y - my > 1e-5 && h.y - my < 0.25 * s;
-            if (!nearX && !nearY)
-                nodes = bpAddNode(nodes, plate.sx && h.x - mx < 1e-5 ? mx : h.x, plate.sy && h.y - my < 1e-5 ? my : h.y, 0.5 * s, false, false);
+            const n = size(run);
+            var around = 0;
+            for (var c in run)
+                around += c.len;
+            var long = [];
+            for (var i = 0; i < n; i += 1)
+                if (run[i].len >= min(0.5 * s, 0.24 * around))
+                    long = append(long, i);
+            if (size(long) == 0)
+                long = [0];
+            var stops = []; // before each long edge: the corner where the last one ends and where it starts
+            const m = size(long);
+            for (var j = 0; j <= m; j += 1)
+            {
+                // The bend before long edge j.
+                var at = [];
+                if (!cut.closed && (j == 0 || j == m))
+                {
+                    // On a mirror line.
+                    const c = j == 0 ? run[0] : run[n - 1];
+                    const x = j == 0 ? c.x0 : c.x1;
+                    const y = j == 0 ? c.y0 : c.y1;
+                    const q = bpRight(c, j == 0 ? 0 : 1);
+                    const onX = plate.sx && abs(x - mx) < 1e-3;
+                    const f = d / max(0.35, onX ? abs(q[1]) : abs(q[0]));
+                    at = onX ? [mx, y - f * (q[1] > 0 ? 1 : -1)] : [x - f * (q[0] > 0 ? 1 : -1), my];
+                }
+                else if (j < m || !cut.closed)
+                    at = bpBend(run[long[(j + m - 1) % m]], run[long[j % m]], d, s);
+                else
+                {
+                    stops = append(stops, stops[0]);
+                    continue;
+                }
+                var places = size(at) == 0 ? [] : [at];
+                // How far the edge turns here, and whether the corner is cut off or rounded.
+                var sharp = false;
+                var blunt = false;
+                var way = [];
+                if (size(at) > 0 && (cut.closed || (j > 0 && j < m)))
+                {
+                    const a = run[long[(j + m - 1) % m]];
+                    const b = run[long[j % m]];
+                    const n0 = bpRight(a, 1);
+                    const n1 = bpRight(b, 0);
+                    const dt = n0[0] * n1[0] + n0[1] * n1[1];
+                    sharp = n0[0] * n1[1] - n0[1] * n1[0] > 0 && dt > -0.3 && dt < 0.87;
+                    way = [-n0[0] - n1[0], -n0[1] - n1[1]];
+                    blunt = abs(a.x1 - b.x0) + abs(a.y1 - b.y0) > 1.2 * (o.margin + o.radius);
+                }
+                if (size(at) == 0)
+                {
+                    // No clear corner: use the ones where the plate turns inward, if any.
+                    const from = long[(j + m - 1) % m];
+                    for (var i = from; i != long[j % m]; i = (i + 1) % n)
+                    {
+                        const n0 = bpRight(run[i], 1);
+                        const n1 = bpRight(run[(i + 1) % n], 0);
+                        if (n0[0] * n1[1] - n0[1] * n1[0] < -0.3)
+                            places = append(places, bpBend(run[i], run[(i + 1) % n], d, s));
+                    }
+                }
+                if (size(places) == 0)
+                {
+                    // Halfway along the short edges.
+                    const a = run[long[(j + m - 1) % m]];
+                    const from = long[(j + m - 1) % m];
+                    var len = 0;
+                    for (var i = (from + 1) % n; i != long[j % m]; i = (i + 1) % n)
+                        len += run[i].len;
+                    var left = len / 2;
+                    at = [a.x1, a.y1];
+                    for (var i = (from + 1) % n; i != long[j % m]; i = (i + 1) % n)
+                    {
+                        if (left >= 0 && left <= run[i].len)
+                        {
+                            const p = bpAt(run[i], left / run[i].len);
+                            const q = bpRight(run[i], left / run[i].len);
+                            at = [p[0] - d * q[0], p[1] - d * q[1]];
+                        }
+                        left -= run[i].len;
+                    }
+                    places = [at];
+                }
+                var ids = [];
+                for (var p in [places[0], places[size(places) - 1]])
+                {
+                    // Share a corner that is already there.
+                    var id = -1;
+                    for (var i = 0; i < size(nodes); i += 1)
+                        if ((nodes[i][0] - p[0]) * (nodes[i][0] - p[0]) + (nodes[i][1] - p[1]) * (nodes[i][1] - p[1]) < 0.09 * s * s && id < 0)
+                            id = i;
+                    if (id < 0)
+                    {
+                        id = size(nodes);
+                        nodes = append(nodes, p);
+                        slides = append(slides, undefined);
+                    }
+                    ids = append(ids, id);
+                }
+                if (sharp)
+                {
+                    // The hole nearest to the corner, if it is in the corner.
+                    var best = 0.45 * s;
+                    var spot = blunt ? [] : undefined;
+                    for (var h in hubs)
+                    {
+                        const g = sqrt((h.x - at[0]) * (h.x - at[0]) + (h.y - at[1]) * (h.y - at[1]));
+                        if (g < best && max(bpDist(run[long[(j + m - 1) % m]], h.x, h.y), bpDist(run[long[j % m]], h.x, h.y)) - d < tight)
+                        {
+                            best = g;
+                            spot = [h.x, h.y];
+                        }
+                    }
+                    if (spot != undefined)
+                        turns[ids[0]] = { "hole" : spot, "way" : way };
+                }
+                stops = append(stops, ids);
+            }
+            for (var j = 0; j < m; j += 1)
+                edges = append(edges, { "c" : run[long[j]], "d" : d, "far" : rim.far, "from" : stops[j][1], "to" : stops[j + 1][0], "ts" : [] });
         }
-    // Mirror lines.
+    }
+    // Holes. Those along an edge hang on the strut there, the others are corners. Holes close
+    // together share one.
+    var used = {};
+    for (var i = 0; i < size(hubs); i += 1)
+    {
+        if (used[i] != undefined)
+            continue;
+        var near = tight;
+        var at = -1;
+        for (var k = 0; k < size(edges); k += 1)
+        {
+            var g = 1e9;
+            for (var p in bpImages(plate, hubs[i].x, hubs[i].y))
+                g = min(g, bpDist(edges[k].c, p[0], p[1]) - edges[k].d);
+            if (g < near)
+            {
+                near = g;
+                at = k;
+            }
+        }
+        if (at >= 0)
+        {
+            const h = hubs[i];
+            if (!bpInBase(plate, h.x, h.y))
+                continue;
+            loose = append(loose, [h.x, h.y, h.r + o.ring]);
+            const c = edges[at].c;
+            const p = bpClosest(c, h.x, h.y);
+            const t = c.arc ? bpArcT(c, bpAtan2(p[1] - c.cy, p[0] - c.cx)) : ((p[0] - c.x0) * c.ux + (p[1] - c.y0) * c.uy) / c.len;
+            const q = bpRight(c, t);
+            const x = p[0] - edges[at].d * q[0];
+            const y = p[1] - edges[at].d * q[1];
+            if (t > 0 && t < 1 && bpGap2(nodes, x, y) > max(tight * tight, 0.06 * s * s) && !(plate.sx && x - mx < tight / 2) && !(plate.sy && y - my < tight / 2))
+            {
+                // A hole with a corner of its own has its own struts.
+                for (var k = 0; k < size(nodes); k += 1)
+                    if (turns[k] != undefined && size(turns[k].hole) > 0 && turns[k].hole[0] == h.x && turns[k].hole[1] == h.y)
+                        turns[k].hole = [];
+                edges[at].ts = append(edges[at].ts, [t, size(nodes)]);
+                nodes = append(nodes, [x, y]);
+                slides = append(slides, { "c" : c, "d" : edges[at].d, "t" : t, "still" : true });
+            }
+            continue;
+        }
+        // Everything close to this hole, as long as it stays small enough to go around.
+        var b = [hubs[i].x - hubs[i].r, hubs[i].y - hubs[i].r, hubs[i].x + hubs[i].r, hubs[i].y + hubs[i].r];
+        var mine = [i];
+        used[i] = true;
+        for (var pass = 0; pass < 6; pass += 1)
+        {
+            var more = false;
+            for (var k = 0; k < size(hubs); k += 1)
+            {
+                const h = hubs[k];
+                if (used[k] != undefined)
+                    continue;
+                var close = false;
+                for (var m in mine)
+                    close = close || (hubs[m].x - h.x) * (hubs[m].x - h.x) + (hubs[m].y - h.y) * (hubs[m].y - h.y) < tight * tight;
+                const wide = [min(b[0], h.x - h.r), min(b[1], h.y - h.r), max(b[2], h.x + h.r), max(b[3], h.y + h.r)];
+                if (!close || max(wide[2] - wide[0], wide[3] - wide[1]) / 2 + o.ring > 0.38 * s)
+                    continue;
+                b = wide;
+                used[k] = true;
+                mine = append(mine, k);
+                more = true;
+            }
+            if (!more)
+                break;
+        }
+        var x = (b[0] + b[2]) / 2;
+        var y = (b[1] + b[3]) / 2;
+        const onX = plate.sx && abs(x - mx) < tight / 2;
+        const onY = plate.sy && abs(y - my) < tight / 2;
+        x = onX ? mx : x;
+        y = onY ? my : y;
+        if (!bpInBase(plate, x, y))
+            continue;
+        var wide = 0;
+        for (var m in mine)
+        {
+            const h = hubs[m];
+            wide = max(wide, sqrt((h.x - x) * (h.x - x) + (h.y - y) * (h.y - y)) + h.r + o.ring);
+        }
+        if (bpGap2(nodes, x, y) < tight * tight)
+        {
+            loose = append(loose, [x, y, wide]);
+            continue;
+        }
+        if (size(mine) == 1 && (x != hubs[i].x || y != hubs[i].y))
+            loose = append(loose, [hubs[i].x, hubs[i].y, hubs[i].r + o.ring]);
+        nodes = append(nodes, [x, y]);
+        slides = append(slides, undefined);
+        // Straight across from its mirror image, if that is near.
+        if (plate.sx && !onX && x - mx < 0.45 * s && bpGap2(nodes, mx, y) > 0.04 * s * s)
+        {
+            nodes = append(nodes, [mx, y]);
+            slides = append(slides, undefined);
+        }
+        if (plate.sy && !onY && y - my < 0.45 * s && bpGap2(nodes, x, my) > 0.04 * s * s)
+        {
+            nodes = append(nodes, [x, my]);
+            slides = append(slides, undefined);
+        }
+    }
+    // Along the edges.
+    for (var e in edges)
+    {
+        const c = e.c;
+        var ts = [0];
+        var ids = [e.from];
+        var left = e.ts;
+        for (var k = 0; k < size(e.ts); k += 1)
+        {
+            var least = -1;
+            for (var i = 0; i < size(left); i += 1)
+                if (left[i][0] > ts[size(ts) - 1] && (least < 0 || left[i][0] < left[least][0]))
+                    least = i;
+            if (least < 0)
+                continue;
+            ts = append(ts, left[least][0]);
+            ids = append(ids, left[least][1]);
+        }
+        ts = append(ts, 1);
+        ids = append(ids, e.to);
+        for (var k = 0; k + 1 < size(ts); k += 1)
+        {
+            const f = c.arc ? (c.sw > 0 ? (c.r - e.d) / c.r : (c.r + e.d) / c.r) : 1;
+            const len = (ts[k + 1] - ts[k]) * c.len * f;
+            const n = max(max(1, round(len / (c.arc && c.sw < 0 ? 0.75 * s : s))), c.arc ? ceil(abs(c.sw) * (ts[k + 1] - ts[k]) / 1.6) : 1);
+            var last = ids[k];
+            for (var i = 1; i <= n; i += 1)
+            {
+                var id = ids[k + 1];
+                if (i < n)
+                {
+                    const t = ts[k] + (ts[k + 1] - ts[k]) * i / n;
+                    const p = bpAt(c, t);
+                    const q = bpRight(c, t);
+                    const x = p[0] - e.d * q[0];
+                    const y = p[1] - e.d * q[1];
+                    if (bpGap2(nodes, x, y) < 0.1 * s * s)
+                        continue;
+                    id = size(nodes);
+                    nodes = append(nodes, [x, y]);
+                    slides = append(slides, { "c" : c, "d" : e.d, "t" : t });
+                }
+                if (id != last)
+                    ties = append(ties, [last, id, c.arc ? { "cx" : c.cx, "cy" : c.cy, "r" : c.r, "sw" : c.sw, "far" : e.far } : undefined]);
+                last = id;
+            }
+        }
+    }
+    // Along the mirror lines.
+    for (var axis in [0, 1])
+    {
+        if (!(axis == 0 ? plate.sx : plate.sy))
+            continue;
+        const mid = axis == 0 ? mx : my;
+        var on = [];
+        for (var p in nodes)
+            if (p[axis] == mid)
+                on = append(on, p[1 - axis]);
+        if (axis == 0 ? plate.sy : plate.sx)
+            if (bpGap2(nodes, mx, my) > 0.1 * s * s && bpTurns(plate.solid, mx, my) == 1)
+            {
+                nodes = append(nodes, [mx, my]);
+                slides = append(slides, undefined);
+                on = append(on, axis == 0 ? my : mx);
+            }
+        on = bpSort(on);
+        for (var i = 0; i + 1 < size(on); i += 1)
+        {
+            const m = (on[i] + on[i + 1]) / 2;
+            const n = max(1, round((on[i + 1] - on[i]) / s));
+            if (n == 1 || bpTurns(plate.solid, axis == 0 ? mid : m, axis == 0 ? m : mid) != 1)
+                continue;
+            const c = axis == 0 ? bpSeg(mid, on[i], mid, on[i + 1]) : bpSeg(on[i], mid, on[i + 1], mid);
+            for (var k = 1; k < n; k += 1)
+            {
+                const v = on[i] + (on[i + 1] - on[i]) * k / n;
+                if (bpGap2(nodes, axis == 0 ? mid : v, axis == 0 ? v : mid) < 0.16 * s * s)
+                    continue;
+                nodes = append(nodes, axis == 0 ? [mid, v] : [v, mid]);
+                slides = append(slides, { "c" : c, "d" : 0, "t" : k / n });
+            }
+        }
+    }
+    // A strut into every corner of the plate that has a hole or is cut off, to the corner of
+    // triangles that lies best: near, and halfway between the two edges.
+    for (var at = 0; at < size(nodes); at += 1)
+    {
+        if (turns[at] == undefined)
+            continue;
+        const c = nodes[at];
+        const way = turns[at].way;
+        var best = 1.7;
+        var to = -1;
+        for (var i = 0; i < size(nodes); i += 1)
+        {
+            const dx = nodes[i][0] - c[0];
+            const dy = nodes[i][1] - c[1];
+            const d = sqrt(dx * dx + dy * dy);
+            if (d < 0.35 * s || d > 1.7 * s)
+                continue;
+            const off = abs(bpAtan2(way[0] * dy - way[1] * dx, way[0] * dx + way[1] * dy));
+            const score = 0.6 * d / s + 1.6 * off;
+            if (off < 0.6 && score < best && bpTurns(plate.solid, (c[0] + nodes[i][0]) / 2, (c[1] + nodes[i][1]) / 2) == 1)
+            {
+                best = score;
+                to = i;
+            }
+        }
+        if (to >= 0)
+            ties = append(ties, [at, to, undefined]);
+    }
+    // Along struts that were asked for.
+    for (var c in plate.struts)
+    {
+        var ts = [];
+        var ids = [];
+        for (var i = 0; i < size(nodes); i += 1)
+        {
+            const p = nodes[i];
+            if (bpDist(c, p[0], p[1]) > 0.1 * s)
+                continue;
+            const t = c.arc ? bpArcT(c, bpAtan2(p[1] - c.cy, p[0] - c.cx)) : ((p[0] - c.x0) * c.ux + (p[1] - c.y0) * c.uy) / c.len;
+            ts = append(ts, t);
+            ids = append(ids, i);
+        }
+        var places = [0, 1];
+        for (var g in plate.struts)
+            for (var h in bpHits(c, g))
+                if (h[0] > 0 && h[0] < 1 && h[1] >= 0 && h[1] <= 1)
+                    places = append(places, h[0]);
+        for (var stage in [0, 1])
+        {
+            if (stage == 1)
+            {
+                places = [];
+                const all = bpSort(ts);
+                for (var i = 0; i + 1 < size(all); i += 1)
+                {
+                    const n = max(1, round((all[i + 1] - all[i]) * c.len / s));
+                    for (var k = 1; k < n; k += 1)
+                        places = append(places, all[i] + (all[i + 1] - all[i]) * k / n);
+                }
+            }
+            for (var t in places)
+            {
+                const p = bpAt(c, t);
+                if (!bpInBase(plate, p[0], p[1]) || bpGap2(nodes, p[0], p[1]) < 0.1 * s * s || bpTurns(plate.solid, p[0], p[1]) != 1)
+                    continue;
+                // Not beside an edge: the struts there have their own corners.
+                var beside = false;
+                for (var e in edges)
+                    beside = beside || bpDist(e.c, p[0], p[1]) < e.d + 0.2 * s;
+                if (beside)
+                    continue;
+                ts = append(ts, t);
+                ids = append(ids, size(nodes));
+                nodes = append(nodes, p);
+                slides = append(slides, stage == 0 ? undefined : { "c" : c, "d" : 0, "t" : t });
+            }
+        }
+        const all = bpSort(ts);
+        var last = -1;
+        for (var i = 0; i < size(all); i += 1)
+            for (var k = 0; k < size(ts); k += 1)
+                if (ts[k] == all[i] && ids[k] != last)
+                {
+                    const p = i > 0 ? bpAt(c, max(0, min(1, (all[i - 1] + all[i]) / 2))) : undefined;
+                    if (last >= 0 && bpTurns(plate.solid, p[0], p[1]) == 1)
+                        ties = append(ties, [last, ids[k], undefined]);
+                    last = ids[k];
+                }
+    }
+    // The inside: a loose triangular grid.
+    var state = ((o.seed + 977 * layout) * 7919 + 104729) % BP_MOD;
     const x0 = plate.sx ? mx : plate.bounds[0];
     const y0 = plate.sy ? my : plate.bounds[1];
     const wx = plate.bounds[2] - x0;
     const wy = plate.bounds[3] - y0;
-    if (plate.sx && plate.sy)
-        nodes = bpAddNode(nodes, mx, my, 0.01, false, false);
-    if (plate.sx)
-    {
-        nodes = bpAddNode(nodes, mx, plate.bounds[3], 0.01, false, false);
-        nodes = bpAddNode(nodes, mx, y0, 0.01, false, false);
-        const n = max(1, round(wy / s));
-        for (var k = 1; k < n; k += 1)
-            nodes = bpAddNode(nodes, mx, y0 + wy * k / n, 0.6 * s, false, true);
-    }
-    if (plate.sy)
-    {
-        nodes = bpAddNode(nodes, plate.bounds[2], my, 0.01, false, false);
-        nodes = bpAddNode(nodes, x0, my, 0.01, false, false);
-        const n = max(1, round(wx / s));
-        for (var k = 1; k < n; k += 1)
-            nodes = bpAddNode(nodes, x0 + wx * k / n, my, 0.6 * s, true, false);
-    }
-    // The outline and large cutouts: corners first, then the stretches between them.
-    var rims = [plate.outline];
-    for (var h in plate.holes)
-        if (h.r + o.ring >= 0.45 * s)
-            rims = append(rims, h.loop);
-    for (var stage in [0, 1])
-        for (var rim in rims)
-            for (var i = 0; i < size(rim); i += 1)
-            {
-                const c = rim[i];
-                const a = bpRight(rim[(i + size(rim) - 1) % size(rim)], 1);
-                const b = bpRight(c, 0);
-                const sharp = a[0] * b[0] + a[1] * b[1] < 0.94;
-                const n = stage == 0 ? 1 : max(1, round(c.len / s));
-                for (var k = 0; k < n; k += 1)
-                {
-                    if (stage == 0 && !sharp)
-                        continue;
-                    const p = bpAt(c, k / n);
-                    const nearX = plate.sx && p[0] - mx < 0.25 * s;
-                    const nearY = plate.sy && p[1] - my < 0.25 * s;
-                    if (!nearX && !nearY)
-                        nodes = bpAddNode(nodes, p[0], p[1], stage == 0 ? 0.35 * s : 0.6 * s, false, false);
-                }
-            }
-    // The inside: a loose triangular grid.
-    var state = ((o.seed + 977 * layout) * 7919 + 104729) % BP_MOD;
-    const h = s * sqrt(3) / 2;
-    const ny = max(1, round(wy / h));
+    const ny = max(1, round(wy / (s * sqrt(3) / 2)));
     const nx = max(1, round(wx / s));
-    const shift = 0.5 * (layout % 2);
     for (var j = 0; j <= ny; j += 1)
         for (var i = 0; i <= nx; i += 1)
         {
             state = bpNext(state);
-            const x = x0 + wx * (i + shift + (j % 2) / 2 + (state / BP_MOD - 0.5) * 0.15) / nx;
+            const x = x0 + wx * (i + 0.5 * (layout % 2) + (j % 2) / 2 + (state / BP_MOD - 0.5) * 0.15) / nx;
             state = bpNext(state);
             const y = y0 + wy * (j + (state / BP_MOD - 0.5) * 0.15) / ny;
-            const nearX = plate.sx && x - mx < 0.45 * s;
-            const nearY = plate.sy && y - my < 0.45 * s;
-            if (!nearX && !nearY && bpTurns(plate.solid, x, y) == 1)
-                nodes = bpAddNode(nodes, x, y, 0.65 * s, true, true);
+            if ((plate.sx && x - mx < 0.45 * s) || (plate.sy && y - my < 0.45 * s) || bpGap2(nodes, x, y) < 0.56 * s * s || bpTurns(plate.solid, x, y) != 1)
+                continue;
+            nodes = append(nodes, [x, y]);
+            slides = append(slides, {});
         }
-    // Slide the free nodes toward the middle of their neighbors, which evens the triangles out.
-    var mesh = bpMesh(nodes);
-    for (var pass = 0; pass < 4; pass += 1)
+    return { "nodes" : nodes, "slides" : slides, "ties" : ties, "loose" : loose, "hubs" : hubs, "turns" : turns };
+}
+
+// What a triangle of struts is worth: about the area of its pocket, or less than nothing if
+// there is no room for one.
+function bpWorth(a is array, b is array, c is array, o is map, s is number) returns number
+{
+    const area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+    if (area < 1e-6)
+        return -1e9 + 1e5 * area; // the more it is inside out, the worse
+    const u = sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]));
+    const v = sqrt((c[0] - b[0]) * (c[0] - b[0]) + (c[1] - b[1]) * (c[1] - b[1]));
+    const w = sqrt((a[0] - c[0]) * (a[0] - c[0]) + (a[1] - c[1]) * (a[1] - c[1]));
+    const half = (u + v + w) / 2;
+    const inner = area / half;
+    const room = inner - o.rib / 2;
+    if (room < 1.03 * o.radius + 0.05)
+        return -0.4 * area;
+    const open = area * room * room / (inner * inner) - o.radius * o.radius * (half * half / area - BP_TAU / 2);
+    // Long thin or very large ones count for less.
+    const long = max(u, max(v, w)) / s;
+    // So do sharp corners: struts that meet at a small angle run together into a solid lump.
+    const sharp = 2 * area * min(u, min(v, w)) / (u * v * w); // sine of the smallest angle
+    return open - (long > 1.8 ? 0.35 * s * s * (long - 1.8) : 0) - 0.1 * max(0, open - 0.45 * s * s) - BP_SHARP * s * s * max(0, 0.6 - sharp);
+}
+
+const BP_SHARP = 0.25; // how much sharp corners count against a layout
+const BP_LONG = 1.8; // sides of a triangle, for a pocket size of 1
+
+// What a triangle is worth, looking at its real pocket if a loose hole is near it.
+function bpWorthOf(plate is map, o is map, nodes is array, t is array, loose is array, s is number) returns number
+{
+    const a = nodes[t[0]];
+    const b = nodes[t[1]];
+    const c = nodes[t[2]];
+    const worth = bpWorth(a, b, c, o, s);
+    if (worth <= 0)
+        return worth;
+    for (var h in loose)
     {
-        var sum = [];
+        var out = -1e9;
+        for (var e in [[a, b], [b, c], [c, a]])
+        {
+            const dx = e[1][0] - e[0][0];
+            const dy = e[1][1] - e[0][1];
+            out = max(out, ((h[0] - e[0][0]) * dy - (h[1] - e[0][1]) * dx) / sqrt(dx * dx + dy * dy));
+        }
+        if (out > h[2] - o.rib / 2 - 0.01)
+            continue;
+        const m = bpCentroid([a, b, c]);
+        const made = bpTrianglePocket({ "poly" : [a, b, c], "arcs" : [undefined, undefined, undefined], "x" : m[0], "y" : m[1], "onX" : false, "onY" : false }, plate, o);
+        if (size(made.pockets) == 0)
+            return -0.4 * bpPolyArea([a, b, c]);
+        return min(worth, made.pockets[0].area);
+    }
+    return worth;
+}
+
+// Lays out triangles of struts: a mesh between the corners, evened out until little is left solid.
+function bpTriangleCells(plate is map, o is map, layout is number) returns array
+{
+    const s = BP_LONG * o.size;
+    const plan = bpTriangleNodes(plate, o, layout, s);
+    var nodes = plan.nodes;
+    var tris = bpMesh(nodes);
+    if (size(tris) > 900)
+        return tris;
+    const big = 100000;
+    var side = {}; // the triangle to the left of each edge
+    for (var i = 0; i < size(tris); i += 1)
+        for (var k in [0, 1, 2])
+            side[tris[i][k] * big + tris[i][(k + 1) % 3]] = i;
+    // Put back edges of the plate and struts that the mesh cuts across.
+    var tied = {};
+    var bent = {};
+    for (var tie in plan.ties)
+    {
+        const a = tie[0];
+        const b = tie[1];
+        const p = nodes[a];
+        const q = nodes[b];
+        bent[a * big + b] = tie[2];
+        for (var step = 0; step < 40 && side[a * big + b] == undefined && side[b * big + a] == undefined; step += 1)
+        {
+            var flipped = false;
+            for (var i = 0; i < size(tris) && !flipped; i += 1)
+                for (var k in [0, 1, 2])
+                {
+                    const u = tris[i][k];
+                    const v = tris[i][(k + 1) % 3];
+                    const j = side[v * big + u];
+                    if (flipped || j == undefined || u == a || u == b || v == a || v == b || u > v)
+                        continue;
+                    if (bpSide(p, q, nodes[u]) * bpSide(p, q, nodes[v]) >= 0 || bpSide(nodes[u], nodes[v], p) * bpSide(nodes[u], nodes[v], q) >= 0)
+                        continue;
+                    const c = tris[i][(k + 2) % 3];
+                    const d = bpThird(tris[j], u, v);
+                    if (bpSide(nodes[u], nodes[d], nodes[c]) < 1e-6 || bpSide(nodes[d], nodes[v], nodes[c]) < 1e-6)
+                        continue;
+                    // Only when it gets the edge closer: the new one crosses it less.
+                    if ((c != a && c != b && d != a && d != b) && step % 2 == 0 && bpSide(p, q, nodes[c]) * bpSide(p, q, nodes[d]) < 0)
+                        continue;
+                    tris[i] = [u, d, c];
+                    tris[j] = [d, v, c];
+                    side[u * big + v] = undefined;
+                    side[v * big + u] = undefined;
+                    side[u * big + d] = i;
+                    side[d * big + c] = i;
+                    side[c * big + u] = i;
+                    side[d * big + v] = j;
+                    side[v * big + c] = j;
+                    side[c * big + d] = j;
+                    flipped = true;
+                }
+            if (!flipped)
+                break;
+        }
+        tied[a * big + b] = true;
+        tied[b * big + a] = true;
+    }
+    var live = [];
+    for (var t in tris)
+    {
+        // In the plate, or in a hole that struts lead to.
+        const c = bpCentroid([nodes[t[0]], nodes[t[1]], nodes[t[2]]]);
+        var ok = bpTurns(plate.solid, c[0], c[1]) == 1;
+        if (!ok)
+            for (var h in plan.hubs)
+                ok = ok || ((h.x - c[0]) * (h.x - c[0]) + (h.y - c[1]) * (h.y - c[1]) < 2 * h.r * h.r && bpTurns(h.loop, c[0], c[1]) != 0);
+        live = append(live, ok);
+    }
+    var worth = [];
+    for (var i = 0; i < size(tris); i += 1)
+        worth = append(worth, live[i] ? bpWorthOf(plate, o, nodes, tris[i], plan.loose, s) : min(0, bpWorth(nodes[tris[i][0]], nodes[tris[i][1]], nodes[tris[i][2]], o, s) + 1e8));
+    for (var pass = 0; pass < 5; pass += 1)
+    {
+        // Swap a strut for the other diagonal wherever that opens up more.
+        for (var sweep = 0; sweep < 3; sweep += 1)
+        {
+            var changed = false;
+            for (var i = 0; i < size(tris); i += 1)
+                for (var k in [0, 1, 2])
+                {
+                    const u = tris[i][k];
+                    const v = tris[i][(k + 1) % 3];
+                    const j = side[v * big + u];
+                    if (j == undefined || !live[i] || !live[j] || tied[u * big + v] != undefined)
+                        continue;
+                    const c = tris[i][(k + 2) % 3];
+                    const d = bpThird(tris[j], u, v);
+                    if (bpSide(nodes[u], nodes[d], nodes[c]) < 1e-3 || bpSide(nodes[d], nodes[v], nodes[c]) < 1e-3)
+                        continue;
+                    const old = worth[i] + worth[j];
+                    if (bpWorth(nodes[u], nodes[d], nodes[c], o, s) + bpWorth(nodes[d], nodes[v], nodes[c], o, s) < old + 1e-3)
+                        continue;
+                    const w0 = bpWorthOf(plate, o, nodes, [u, d, c], plan.loose, s);
+                    const w1 = bpWorthOf(plate, o, nodes, [d, v, c], plan.loose, s);
+                    if (w0 + w1 < old + 1e-3)
+                        continue;
+                    worth[i] = w0;
+                    worth[j] = w1;
+                    tris[i] = [u, d, c];
+                    tris[j] = [d, v, c];
+                    side[u * big + v] = undefined;
+                    side[v * big + u] = undefined;
+                    side[u * big + d] = i;
+                    side[d * big + c] = i;
+                    side[c * big + u] = i;
+                    side[d * big + v] = j;
+                    side[v * big + c] = j;
+                    side[c * big + d] = j;
+                    changed = true;
+                    break;
+                }
+            if (!changed)
+                break;
+        }
+        if (pass == 4)
+            break;
+        // Take out a corner where that opens up solid triangles: its struts move to a neighbor.
+        if (pass < 3)
+            for (var i = 0; i < size(tris); i += 1)
+            {
+                if (!live[i])
+                    continue;
+                var best = undefined;
+                var most = 1e-3;
+                for (var k in [0, 1, 2])
+                    for (var turn in [1, 2])
+                    {
+                        const a = tris[i][k];
+                        const b = tris[i][(k + turn) % 3];
+                        const slide = plan.slides[a];
+                        if (slide == undefined || (slide.c != undefined && tied[a * big + b] == undefined))
+                            continue;
+                        // A hole on an edge keeps its strut, unless another one lands beside it.
+                        if (slide.still == true && (nodes[a][0] - nodes[b][0]) * (nodes[a][0] - nodes[b][0]) + (nodes[a][1] - nodes[b][1]) * (nodes[a][1] - nodes[b][1]) > 0.12 * s * s)
+                            continue;
+                        var gain = 0;
+                        for (var j = 0; j < size(tris) && gain > -1e8; j += 1)
+                        {
+                            const t = tris[j];
+                            if (t[0] != a && t[1] != a && t[2] != a)
+                                continue;
+                            gain -= worth[j];
+                            if (t[0] == b || t[1] == b || t[2] == b)
+                                continue;
+                            const w = bpWorth(nodes[t[0] == a ? b : t[0]], nodes[t[1] == a ? b : t[1]], nodes[t[2] == a ? b : t[2]], o, s);
+                            gain += live[j] ? w : min(0, w + 1e8);
+                        }
+                        if (gain > most)
+                        {
+                            most = gain;
+                            best = [a, b];
+                        }
+                    }
+                if (best == undefined)
+                    continue;
+                const a = best[0];
+                const b = best[1];
+                var kept = [];
+                var alive = [];
+                var values = [];
+                for (var j = 0; j < size(tris); j += 1)
+                {
+                    const t = tris[j];
+                    const has = t[0] == a || t[1] == a || t[2] == a;
+                    if (has)
+                        for (var k in [0, 1, 2])
+                            for (var e in [[t[k], t[(k + 1) % 3]], [t[(k + 1) % 3], t[k]]])
+                                if (tied[e[0] * big + e[1]] != undefined && e[0] == a && e[1] != b)
+                                {
+                                    tied[b * big + e[1]] = true;
+                                    tied[e[1] * big + b] = true;
+                                    const c = bent[a * big + e[1]];
+                                    bent[b * big + e[1]] = c != undefined ? c : bent[e[1] * big + a];
+                                }
+                    if (has && (t[0] == b || t[1] == b || t[2] == b))
+                        continue;
+                    const next = has ? [t[0] == a ? b : t[0], t[1] == a ? b : t[1], t[2] == a ? b : t[2]] : t;
+                    kept = append(kept, next);
+                    alive = append(alive, live[j]);
+                    values = append(values, has && live[j] ? bpWorthOf(plate, o, nodes, next, plan.loose, s) : worth[j]);
+                }
+                tris = kept;
+                live = alive;
+                worth = values;
+                side = {};
+                for (var j = 0; j < size(tris); j += 1)
+                    for (var k in [0, 1, 2])
+                        side[tris[j][k] * big + tris[j][(k + 1) % 3]] = j;
+                i = -1;
+            }
+        // Slide corners the same way.
+        var fans = [];
         for (var p in nodes)
-            sum = append(sum, [0, 0, 0]);
-        for (var t in mesh)
+            fans = append(fans, []);
+        for (var i = 0; i < size(tris); i += 1)
+            for (var k in [0, 1, 2])
+                fans[tris[i][k]] = append(fans[tris[i][k]], i);
+        const step = [0.16, 0.12, 0.07, 0.035][pass] * s;
+        for (var n = 0; n < size(nodes); n += 1)
+        {
+            const slide = plan.slides[n];
+            if (slide == undefined || slide.still == true || size(fans[n]) == 0)
+                continue;
+            const p = nodes[n];
+            var spots = [];
+            if (slide.c == undefined)
+                for (var d in [[1, 0], [0.5, 0.866], [-0.5, 0.866], [-1, 0], [-0.5, -0.866], [0.5, -0.866]])
+                    spots = append(spots, [p[0] + step * d[0], p[1] + step * d[1]]);
+            else
+                for (var f in [-step, step])
+                {
+                    const c = slide.c;
+                    const t = (c.arc ? bpArcT(c, bpAtan2(p[1] - c.cy, p[0] - c.cx)) : ((p[0] - c.x0) * c.ux + (p[1] - c.y0) * c.uy) / c.len) + f / c.len;
+                    if (t <= 0 || t >= 1)
+                        continue;
+                    const q = bpAt(c, t);
+                    const r = bpRight(c, t);
+                    spots = append(spots, [!c.arc && c.x0 == c.x1 ? p[0] : q[0] - slide.d * r[0], !c.arc && c.y0 == c.y1 ? p[1] : q[1] - slide.d * r[1]]);
+                }
+            var most = 1e-3;
+            for (var i in fans[n])
+                most += worth[i];
+            var best = undefined;
+            for (var q in spots)
+            {
+                nodes[n] = q;
+                var sum = 0;
+                for (var i in fans[n])
+                {
+                    const w = bpWorth(nodes[tris[i][0]], nodes[tris[i][1]], nodes[tris[i][2]], o, s);
+                    sum += live[i] ? w : min(0, w + 1e8);
+                }
+                if (sum > most)
+                {
+                    most = sum;
+                    best = q;
+                }
+            }
+            nodes[n] = best == undefined ? p : best;
+            if (best != undefined)
+                for (var i in fans[n])
+                    worth[i] = live[i] ? bpWorthOf(plate, o, nodes, tris[i], plan.loose, s) : min(0, bpWorth(nodes[tris[i][0]], nodes[tris[i][1]], nodes[tris[i][2]], o, s) + 1e8);
+        }
+    }
+    // The single strut into a corner runs through the hole there.
+    var ways = {};
+    for (var i = 0; i < size(tris); i += 1)
+        for (var k in [0, 1, 2])
+        {
+            const c = tris[i][k];
+            const d = tris[i][(k + 1) % 3];
+            if (plan.turns[c] != undefined && size(plan.turns[c].hole) > 0 && side[d * big + c] != undefined)
+                ways[c] = ways[c] == undefined ? d : -1;
+        }
+    // Where the corner of each triangle beside such a strut goes. If it is far off on one side, both stay.
+    // (Again after a change: an end that stays changes where a strut between two such corners runs.)
+    var moved = {};
+    var again = true;
+    for (var stage = 0; stage < 40 && again; stage += 1)
+    {
+        again = false;
+        for (var i = 0; i < size(tris); i += 1)
             for (var k in [0, 1, 2])
             {
-                const p = nodes[t[(k + 1) % 3]];
-                const q = nodes[t[(k + 2) % 3]];
-                const g = sum[t[k]];
-                sum[t[k]] = [g[0] + p[0] + q[0], g[1] + p[1] + q[1], g[2] + 2];
+                const c = tris[i][k];
+                const d = ways[c];
+                if (d == undefined || d < 0 || !live[i])
+                    continue;
+                const last = tris[i][(k + 1) % 3] == d; // which side the strut is on
+                const other = nodes[tris[i][(k + (last ? 2 : 1)) % 3]];
+                const h = plan.turns[c].hole;
+                const p = ways[d] == c ? plan.turns[d].hole : nodes[d];
+                // Only if that hardly turns the strut.
+                const ax = nodes[d][0] - nodes[c][0];
+                const ay = nodes[d][1] - nodes[c][1];
+                const q = bpMeet([h[1] - p[1], p[0] - h[0], (h[1] - p[1]) * p[0] + (p[0] - h[0]) * p[1]],
+                        [nodes[c][1] - other[1], other[0] - nodes[c][0], (nodes[c][1] - other[1]) * other[0] + (other[0] - nodes[c][0]) * other[1]]);
+                if (abs(bpAtan2(ax * (p[1] - h[1]) - ay * (p[0] - h[0]), ax * (p[0] - h[0]) + ay * (p[1] - h[1]))) > 0.35
+                    || abs(q[0] - nodes[c][0]) + abs(q[1] - nodes[c][1]) > 0.4 * s)
+                {
+                    ways[c] = -1;
+                    again = true;
+                }
+                moved[i * 3 + k] = q;
             }
-        for (var i = 0; i < size(nodes); i += 1)
+    }
+    // Two triangles never lie over each other: if they do, a moved corner goes back, or else the
+    // smaller one is left out.
+    var drop = {};
+    for (var tries = 0; tries < 200; tries += 1)
+    {
+        var shapes = [];
+        for (var i = 0; i < size(tris); i += 1)
         {
-            const p = nodes[i];
-            const g = sum[i];
-            if (g[2] == 0)
-                continue;
-            nodes[i] = [p[2] ? (p[0] + 2 * g[0] / g[2]) / 3 : p[0], p[3] ? (p[1] + 2 * g[1] / g[2]) / 3 : p[1], p[2], p[3]];
+            var poly = [];
+            for (var k in [0, 1, 2])
+            {
+                const d = ways[tris[i][k]];
+                poly = append(poly, d == undefined || d < 0 ? nodes[tris[i][k]] : moved[i * 3 + k]);
+            }
+            shapes = append(shapes, live[i] && drop[i] == undefined && bpPolyArea(poly) >= 1e-6 ? poly : []);
         }
-        mesh = bpMesh(nodes);
+        var fine = true;
+        for (var i = 0; i < size(tris) && fine; i += 1)
+            for (var j = 0; j < i && fine; j += 1)
+            {
+                if (size(shapes[i]) == 0 || size(shapes[j]) == 0 || !bpOver(shapes[i], shapes[j]))
+                    continue;
+                fine = false;
+                var back = false;
+                for (var t in [i, j])
+                    for (var c in tris[t])
+                    {
+                        const d = ways[c];
+                        if (d == undefined || d < 0)
+                            continue;
+                        if (ways[d] == c)
+                            ways[d] = -1;
+                        ways[c] = -1;
+                        back = true;
+                    }
+                if (!back)
+                    drop[bpPolyArea(shapes[i]) < bpPolyArea(shapes[j]) ? i : j] = true;
+            }
+        if (fine)
+            break;
     }
     var cells = [];
-    for (var poly in bpReachOut(plate, nodes, bpOpenUp(nodes, mesh, 0.72), 0.6 * s))
+    for (var i = 0; i < size(tris); i += 1)
     {
-        const c = bpCentroid(poly);
-        cells = bpPlace(cells, plate, poly, [], c[0], c[1]);
+        if (!live[i] || drop[i] != undefined)
+            continue;
+        var poly = [];
+        var arcs = [];
+        for (var k in [0, 1, 2])
+        {
+            const u = tris[i][k];
+            const v = tris[i][(k + 1) % 3];
+            poly = append(poly, nodes[u]);
+            var c = bent[u * big + v] != undefined ? bent[u * big + v] : bent[v * big + u];
+            const beyond = side[v * big + u];
+            if (beyond != undefined && live[beyond])
+                c = undefined;
+            if (c != undefined)
+            {
+                // Only if both corners are on the strut along the edge.
+                const r = c.sw > 0 ? c.r - c.far + o.rib / 2 : c.r + c.far - o.rib / 2;
+                for (var e in [u, v])
+                    if (c != undefined && abs(sqrt((nodes[e][0] - c.cx) * (nodes[e][0] - c.cx) + (nodes[e][1] - c.cy) * (nodes[e][1] - c.cy)) - r) > 2e-3)
+                        c = undefined;
+                // And only if no other triangle is out there.
+                if (c != undefined && c.sw > 0)
+                    for (var q in nodes)
+                        if (c != undefined && bpSide(nodes[u], nodes[v], q) < -1e-3 && (q[0] - c.cx) * (q[0] - c.cx) + (q[1] - c.cy) * (q[1] - c.cy) < (r - 0.01) * (r - 0.01))
+                            c = undefined;
+            }
+            arcs = append(arcs, c);
+        }
+        for (var k in [0, 1, 2])
+        {
+            const c = tris[i][k];
+            const d = ways[c];
+            if (d == undefined || d < 0)
+                continue;
+            poly[k] = moved[i * 3 + k];
+        }
+        if (bpPolyArea(poly) < 1e-6 || bpPolyArea(poly) > 1e6)
+            continue;
+        for (var cell in bpUnfold(plate, o, poly, arcs, s))
+            cells = append(cells, cell);
     }
     return cells;
 }
 
-// Angle at corner i of a polygon, in radians.
-function bpAngle(p is array, i is number) returns number
+// Whether two triangles, both counterclockwise, lie over each other.
+function bpOver(a is array, b is array) returns boolean
 {
-    const n = size(p);
-    const b = p[i];
-    const a = p[(i + n - 1) % n];
-    const c = p[(i + 1) % n];
-    const ux = c[0] - b[0];
-    const uy = c[1] - b[1];
-    const vx = a[0] - b[0];
-    const vy = a[1] - b[1];
-    return bpAtan2(ux * vy - uy * vx, ux * vx + uy * vy);
+    for (var k in [0, 1])
+        if (max(a[0][k], max(a[1][k], a[2][k])) < min(b[0][k], min(b[1][k], b[2][k])) + 1e-4 || max(b[0][k], max(b[1][k], b[2][k])) < min(a[0][k], min(a[1][k], a[2][k])) + 1e-4)
+            return false;
+    for (var pair in [[a, b], [b, a]])
+        for (var e in [[0, 1], [1, 2], [2, 0]])
+        {
+            const p = pair[0][e[0]];
+            const q = pair[0][e[1]];
+            const far = max(bpSide(p, q, pair[1][0]), max(bpSide(p, q, pair[1][1]), bpSide(p, q, pair[1][2])));
+            if (far < 1e-4 * (abs(q[0] - p[0]) + abs(q[1] - p[1])))
+                return false;
+        }
+    return true;
 }
 
-// Struts that meet at a sharp angle run together into a thick lump. This takes out one of each such
-// pair, sharpest first, joining the two triangles beside it into one four-sided pocket.
-function bpOpenUp(nodes is array, mesh is array, sharp is number) returns array
+// Which side of the line from a to b a point is on: positive on the left.
+function bpSide(a is array, b is array, p is array) returns number
 {
-    var polys = [];
-    for (var t in mesh)
-        polys = append(polys, { "ids" : t, "p" : [nodes[t[0]], nodes[t[1]], nodes[t[2]]], "stuck" : false });
-    for (var step = 0; step < size(mesh); step += 1)
-    {
-        var worst = sharp;
-        var at = -1;
-        var corner = 0;
-        for (var i = 0; i < size(polys); i += 1)
-            if (!polys[i].stuck && size(polys[i].ids) == 3)
-                for (var k in [0, 1, 2])
-                {
-                    const a = bpAngle(polys[i].p, k);
-                    if (a < worst)
-                    {
-                        worst = a;
-                        at = i;
-                        corner = k;
-                    }
-                }
-        if (at < 0)
-            break;
-        const ids = polys[at].ids;
-        // Either of the two struts at the sharp corner can go; keep the result closest to a kite.
-        var best = undefined;
-        var bestScore = -1;
-        for (var k in [corner, (corner + 2) % 3])
-        {
-            const a = ids[k];
-            const b = ids[(k + 1) % 3];
-            const apex = ids[(k + 2) % 3];
-            for (var j = 0; j < size(polys); j += 1)
-            {
-                const other = polys[j].ids;
-                if (j == at || size(other) != 3)
-                    continue;
-                var tip = -1;
-                for (var m in [0, 1, 2])
-                    if (other[m] == b && other[(m + 1) % 3] == a)
-                        tip = other[(m + 2) % 3];
-                if (tip < 0)
-                    continue;
-                const quad = [a, tip, b, apex];
-                const p = [nodes[a], nodes[tip], nodes[b], nodes[apex]];
-                var least = 10;
-                var most = 0;
-                for (var m in [0, 1, 2, 3])
-                {
-                    const g = bpAngle(p, m);
-                    least = min(least, g);
-                    most = max(most, g < 0 ? 10 : g);
-                }
-                if (most < 2.8 && least > bestScore && least > worst)
-                {
-                    bestScore = least;
-                    best = { "j" : j, "ids" : quad, "p" : p };
-                }
-            }
-        }
-        if (best == undefined)
-        {
-            polys[at].stuck = true;
-            continue;
-        }
-        polys[at] = { "ids" : best.ids, "p" : best.p, "stuck" : true };
-        polys[best.j] = { "ids" : [], "p" : [], "stuck" : true };
-    }
-    var out = [];
-    for (var q in polys)
-        if (size(q.ids) > 0)
-            out = append(out, q);
-    return out;
+    return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
 }
 
-// The mesh stops at its outermost corners, but the plate can go on past them (round edges, corners).
-// Stretches the outer cells outward, along one line from each outer corner so they never overlap.
-function bpReachOut(plate is map, nodes is array, polys is array, far is number) returns array
+function bpThird(t is array, u is number, v is number) returns number
 {
-    var inner = {};
-    for (var q in polys)
-        for (var k = 0; k < size(q.ids); k += 1)
-            inner[q.ids[k] * 100000 + q.ids[(k + 1) % size(q.ids)]] = true;
-    // Directions from each outer corner to its neighbors on the first and last cell beside it.
-    var pull = [];
-    for (var p in nodes)
-        pull = append(pull, [0, 0]);
-    var open = [];
-    for (var q in polys)
-    {
-        const n = size(q.ids);
-        var free = [];
-        for (var k = 0; k < n; k += 1)
-        {
-            const a = q.p[k];
-            const b = q.p[(k + 1) % n];
-            const seam = (plate.sx && a[0] == plate.mx && b[0] == plate.mx) || (plate.sy && a[1] == plate.my && b[1] == plate.my);
-            const edge = !seam && inner[q.ids[(k + 1) % n] * 100000 + q.ids[k]] == undefined;
-            free = append(free, edge);
-            if (!edge)
-                continue;
-            for (var e in [[k, (k + n - 1) % n], [(k + 1) % n, (k + 2) % n]])
-            {
-                const from = q.p[e[0]];
-                const to = q.p[e[1]];
-                const len = sqrt((to[0] - from[0]) * (to[0] - from[0]) + (to[1] - from[1]) * (to[1] - from[1]));
-                const old = pull[q.ids[e[0]]];
-                pull[q.ids[e[0]]] = [old[0] + (to[0] - from[0]) / len, old[1] + (to[1] - from[1]) / len];
-            }
-        }
-        open = append(open, free);
-    }
-    var out = [];
-    var extras = [];
-    for (var i = 0; i < size(polys); i += 1)
-    {
-        const q = polys[i];
-        var best = q.p;
-        var reached = 0;
-        for (var reach in [far, far / 2, far / 4, far / 8])
-        {
-            var p = [];
-            for (var k = 0; k < size(q.ids); k += 1)
-            {
-                const c = q.p[k];
-                const before = open[i][(k + size(q.ids) - 1) % size(q.ids)];
-                const after = open[i][k];
-                if (!before)
-                    p = append(p, c);
-                if (before || after)
-                {
-                    var d = pull[q.ids[k]];
-                    if (plate.sx && c[0] == plate.mx)
-                        d = [0, d[1]];
-                    if (plate.sy && c[1] == plate.my)
-                        d = [d[0], 0];
-                    const len = max(1e-9, sqrt(d[0] * d[0] + d[1] * d[1]));
-                    p = append(p, [c[0] - reach * d[0] / len, c[1] - reach * d[1] / len]);
-                }
-                if (before && !after)
-                    p = append(p, c);
-            }
-            var fits = true;
-            for (var k = 0; k < size(p); k += 1)
-                if (bpAngle(p, k) < 1e-3)
-                    fits = false;
-            if (fits && size(p) > size(q.ids))
-            {
-                var others = out;
-                for (var j = i + 1; j < size(polys); j += 1)
-                    others = append(others, polys[j].p);
-                fits = bpIsFree(plate, others, p);
-            }
-            if (fits)
-            {
-                best = p;
-                reached = reach;
-                break;
-            }
-        }
-        out = append(out, best);
-        // What is left past a side that could not be stretched all the way becomes a cell of its own.
-        for (var k = 0; k < size(q.ids) && reached < far; k += 1)
-        {
-            if (!open[i][k])
-                continue;
-            const m = (k + 1) % size(q.ids);
-            var d = [];
-            for (var e in [k, m])
-            {
-                var v = pull[q.ids[e]];
-                if (plate.sx && q.p[e][0] == plate.mx)
-                    v = [0, v[1]];
-                if (plate.sy && q.p[e][1] == plate.my)
-                    v = [v[0], 0];
-                const len = max(1e-9, sqrt(v[0] * v[0] + v[1] * v[1]));
-                d = append(d, [v[0] / len, v[1] / len]);
-            }
-            var choices = [];
-            for (var reach in [2 * far, far, far / 2])
-            {
-                if (reach <= reached)
-                    continue;
-                const p = [[q.p[k][0] - reached * d[0][0], q.p[k][1] - reached * d[0][1]], [q.p[k][0] - reach * d[0][0], q.p[k][1] - reach * d[0][1]],
-                        [q.p[m][0] - reach * d[1][0], q.p[m][1] - reach * d[1][1]], [q.p[m][0] - reached * d[1][0], q.p[m][1] - reached * d[1][1]]];
-                if (min(min(bpAngle(p, 0), bpAngle(p, 1)), min(bpAngle(p, 2), bpAngle(p, 3))) > 1e-3)
-                    choices = append(choices, p);
-            }
-            extras = append(extras, choices);
-        }
-    }
-    for (var choices in extras)
-        for (var p in choices)
-            if (bpIsFree(plate, out, p))
-            {
-                out = append(out, p);
-                break;
-            }
-    return out;
+    return t[0] != u && t[0] != v ? t[0] : (t[1] != u && t[1] != v ? t[1] : t[2]);
 }
 
-// Does convex polygon p stay off all the others, and off the far side of the mirror lines?
-function bpIsFree(plate is map, others is array, p is array) returns boolean
+// The cell for a triangle. One that leans on a mirror line with a square corner joins its mirror
+// image, if that leaves less solid.
+function bpUnfold(plate is map, o is map, poly is array, arcs is array, s is number) returns array
 {
-    const c = bpCentroid(p);
+    const c = bpCentroid(poly);
+    const half = bpTriangleCell(plate, poly, arcs, c[0], c[1]);
     for (var axis in [0, 1])
     {
-        const mid = axis == 0 ? plate.mx : plate.my;
-        if (!(axis == 0 ? plate.sx : plate.sy) || abs(c[axis] - mid) < 1e-5)
+        if (!(axis == 0 ? plate.sx : plate.sy))
             continue;
-        for (var v in p)
-            if (v[axis] < mid - 1e-5)
-                return false;
-    }
-    for (var q in others)
-    {
-        var piece = p;
-        for (var k = 0; k < size(q) && size(piece) > 2; k += 1)
+        const mid = axis == 0 ? plate.mx : plate.my;
+        for (var k in [0, 1, 2])
         {
-            const g = q[k];
-            const h = q[(k + 1) % size(q)];
-            piece = bpClip(piece, g[0], g[1], h[1] - g[1], g[0] - h[0]);
+            const w = poly[k];
+            const a = poly[(k + 1) % 3];
+            const b = poly[(k + 2) % 3];
+            if (abs(a[axis] - mid) > 1e-6 || abs(b[axis] - mid) > 1e-6 || w[axis] - mid > 0.8 * s || w[axis] - mid < 1e-3)
+                continue;
+            for (var foot in [0, 1])
+            {
+                const p = foot == 0 ? a : b;
+                const arc = foot == 0 ? arcs[k] : arcs[(k + 2) % 3];
+                if ((arc == undefined && abs(p[1 - axis] - w[1 - axis]) > 1e-6) || bpTurns(plate.solid, p[0], p[1]) != 1)
+                    continue;
+                const twin = axis == 0 ? [2 * mid - w[0], w[1]] : [w[0], 2 * mid - w[1]];
+                const tip = foot == 0 ? b : a;
+                const whole = foot == 0 ? [w, twin, tip] : [twin, w, tip];
+                const x = axis == 0 ? mid : (whole[0][0] + whole[1][0] + whole[2][0]) / 3;
+                const y = axis == 1 ? mid : (whole[0][1] + whole[1][1] + whole[2][1]) / 3;
+                const cell = bpTriangleCell(plate, whole, [arc, undefined, undefined], x, y);
+                if (size(cell) == 0 || cell[0].onX == cell[0].onY)
+                    continue;
+                const one = bpTrianglePocket(cell[0], plate, o);
+                const two = size(half) > 0 ? bpTrianglePocket(half[0], plate, o) : one;
+                if (size(one.pockets) > 0 && (size(two.pockets) == 0 || one.pockets[0].area > 2 * two.pockets[0].area))
+                    return cell;
+            }
         }
-        if (size(piece) > 2 && bpPolyArea(piece) > 1e-3)
-            return false;
     }
-    return true;
+    return half;
+}
+
+function bpTriangleCell(plate is map, poly is array, arcs is array, x is number, y is number) returns array
+{
+    var out = [];
+    for (var cell in bpPlace([], plate, poly, [], x, y))
+    {
+        var made = cell;
+        made.arcs = arcs;
+        out = append(out, made);
+    }
+    return out;
+}
+
+// The largest triangle in a convex region. On a mirror line, its two halves match.
+function bpLargestTriangle(plate is map, p is array, onX is boolean, onY is boolean) returns array
+{
+    const n = size(p);
+    var best = [];
+    var most = 0;
+    if (onX && onY)
+        return [];
+    if (onX || onY)
+    {
+        const axis = onX ? 0 : 1;
+        const mid = onX ? plate.mx : plate.my;
+        // Tips: where the region meets the mirror line.
+        var tips = [];
+        for (var i = 0; i < n; i += 1)
+        {
+            const a = p[i];
+            const b = p[(i + 1) % n];
+            if ((a[axis] - mid) * (b[axis] - mid) <= 0 && abs(a[axis] - b[axis]) > 1e-9)
+                tips = append(tips, a[1 - axis] + (b[1 - axis] - a[1 - axis]) * (mid - a[axis]) / (b[axis] - a[axis]));
+        }
+        for (var tip in tips)
+            for (var q in p)
+            {
+                const wide = q[axis] - mid;
+                if (wide * abs(q[1 - axis] - tip) > most)
+                {
+                    most = wide * abs(q[1 - axis] - tip);
+                    const twin = axis == 0 ? [2 * mid - q[0], q[1]] : [q[0], 2 * mid - q[1]];
+                    const top = axis == 0 ? [mid, tip] : [tip, mid];
+                    best = bpSide(q, twin, top) > 0 ? [q, twin, top] : [twin, q, top];
+                }
+            }
+        return best;
+    }
+    for (var i = 0; i < n; i += 1)
+        for (var j = i + 1; j < n; j += 1)
+            for (var k = j + 1; k < n; k += 1)
+                if (bpSide(p[i], p[j], p[k]) > most)
+                {
+                    most = bpSide(p[i], p[j], p[k]);
+                    best = [p[i], p[j], p[k]];
+                }
+    return best;
 }
 
 // Delaunay triangles, as counterclockwise index triples.
@@ -2691,7 +4108,9 @@ function bpRoom(edges is array, walls is array, o is map, x is number, y is numb
 function bpMake(cell is map, plate is map, o is map) returns map
 {
     var made = { "pockets" : [], "failed" : 0 };
-    if (o.pattern != "CIRCLE")
+    if (o.pattern == "TRIANGLE")
+        made = bpTriangleMake(cell, plate, o);
+    else if (o.pattern != "CIRCLE")
         made = bpCellPockets(cell, plate, o);
     else
     {
@@ -2741,7 +4160,7 @@ function bpAdapt(cells is array, plate is map, o is map) returns array
     var any = false;
     for (var item in items)
         any = any || item.area > 0;
-    if (!any && o.pattern != "CIRCLE")
+    if (!any && o.pattern != "CIRCLE" && o.pattern != "TRIANGLE")
     {
         // Too small a plate for any cell of the pattern: open it up as one, if that stays pocket sized.
         for (var cell in bpWholeCell(plate, o))
@@ -2755,7 +4174,43 @@ function bpAdapt(cells is array, plate is map, o is map) returns array
         }
         return items;
     }
-    if (o.pattern == "TRIANGLE" || o.pattern == "SPOKES")
+    if (o.pattern == "TRIANGLE")
+    {
+        // Too small a plate for the mesh: look for room everywhere.
+        var places = items;
+        if (!any)
+        {
+            const x0 = plate.sx ? plate.mx : plate.bounds[0];
+            const y0 = plate.sy ? plate.my : plate.bounds[1];
+            const wx = (plate.bounds[2] - x0) / 3;
+            const wy = (plate.bounds[3] - y0) / 3;
+            if (max(wx, wy) < o.size)
+                for (var i in [0, 1, 2])
+                    for (var j in [0, 1, 2])
+                    {
+                        const x = x0 + i * wx;
+                        const y = y0 + j * wy;
+                        for (var cell in bpPlace([], plate, [[x, y], [x + wx, y], [x + wx, y + wy], [x, y + wy]], [], x + wx / 2, y + wy / 2))
+                            places = append(places, { "cell" : cell, "pockets" : [], "failed" : 0, "area" : 0, "copies" : 1 });
+                    }
+        }
+        // Also look along the edge of the plate, where corners get cut off.
+        for (var c in plate.outline)
+            for (var t in [0, 0.5])
+            {
+                const q = bpAt(c, t);
+                const m = bpRight(c, t);
+                const d = o.margin + 0.15 * o.size;
+                const x = q[0] - d * m[0];
+                const y = q[1] - d * m[1];
+                if (!bpInBase(plate, x, y))
+                    continue;
+                for (var cell in bpPlace([], plate, [], [], x, y))
+                    places = append(places, { "cell" : cell, "pockets" : [], "failed" : 0, "area" : 0, "copies" : 1 });
+            }
+        return bpFill(items, places, plate, o, full);
+    }
+    if (o.pattern == "SPOKES")
         return bpFill(bpJoinCells(items, plate, o, full), items, plate, o, full);
     return bpFill(bpSpreadCells(items, plate, o, full), items, plate, o, full);
 }
@@ -2787,7 +4242,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
     const round = o.pattern == "CIRCLE" && !o.fitted;
     const even = o.size / 2 - o.rib / 2;
     const smallest = sqrt(2 * o.minArea / BP_TAU);
-    const least = round ? max(0.35 * even, max(o.radius, max(0.5, smallest)) + 1e-6) : max(1.02 * o.radius, max(0.5, max(0.8 * smallest, 0.2 * even)));
+    const least = round ? max(0.35 * even, max(o.radius, max(0.5, smallest)) + 1e-6) : max(1.02 * o.radius, max(0.5, 0.8 * smallest));
     var out = items;
     var cut = [];
     for (var item in items)
@@ -2799,7 +4254,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
     for (var item in cells)
     {
         const mid = [item.cell.x, item.cell.y];
-        if (item.area > (round ? 0.999 * BP_TAU / 2 * even * even : 0.5 * full))
+        if (item.area > (round ? 0.999 * BP_TAU / 2 * even * even : 9 * full))
             continue;
         if (bpDistTo(plate.bounds, mid) > 0.7 * o.size)
             continue;
@@ -2862,8 +4317,10 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
             if (spots[i][2] > spots[at][2] + 1e-6)
                 at = i;
         const c = spots[at];
-        const cell = { "poly" : round ? [] : bpOpenCell(plate, cut, o, c), "rounds" : [], "x" : c[0], "y" : c[1], "site" : [c[0], c[1]],
-                "onX" : plate.sx && c[0] == plate.mx, "onY" : plate.sy && c[1] == plate.my };
+        var cell = { "poly" : round ? [] : bpOpenCell(plate, cut, o, c), "rounds" : [], "x" : c[0], "y" : c[1], "site" : [c[0], c[1]],
+                "onX" : plate.sx && c[0] == plate.mx, "onY" : plate.sy && c[1] == plate.my, "filler" : true, "arcs" : [undefined, undefined, undefined] };
+        if (o.pattern == "TRIANGLE")
+            cell.poly = bpLargestTriangle(plate, cell.poly, cell.onX, cell.onY);
         var made = { "cell" : cell, "pockets" : [], "failed" : 0, "area" : 0 };
         if (round)
         {
@@ -2890,7 +4347,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
             made = bpMake(cell, base, o);
         }
         const before = size(cut);
-        if (made.area > 0 && made.failed == 0 && (round || made.area > 0.08 * full))
+        if (made.failed == 0 && made.area >= o.minArea)
         {
             out = append(out, made);
             for (var p in made.pockets)
@@ -3226,11 +4683,11 @@ function bpJoinCells(items is array, plate is map, o is map, full is number) ret
                 const item = kept[i];
                 if (i == d || item.cell.onX != small.cell.onX || item.cell.onY != small.cell.onY)
                     continue;
-                const cells = o.pattern == "SPOKES" ? bpJoinSectors(item.cell, small.cell, plate) : bpJoinPolys(item.cell, small.cell, plate);
+                const cells = bpJoinSectors(item.cell, small.cell, plate);
                 if (size(cells) != 1)
                     continue;
                 // Two empty outer sectors may join up to match the one inside them, which can then take both.
-                const empty = o.pattern == "SPOKES" && small.area == 0 && item.area == 0;
+                const empty = small.area == 0 && item.area == 0;
                 if (empty)
                 {
                     var matched = false;
@@ -3276,72 +4733,6 @@ function bpJoinSectors(a is map, b is map, plate is map) returns array
     return [];
 }
 
-// Convex cell `a` with as much of its neighbor `b` as keeps it convex. Empty when they share no side.
-function bpJoinPolys(a is map, b is map, plate is map) returns array
-{
-    const p = a.poly;
-    const q = b.poly;
-    const n = size(p);
-    const m = size(q);
-    for (var i = 0; i < n; i += 1)
-        for (var j = 0; j < m; j += 1)
-        {
-            const p1 = p[(i + 1) % n];
-            const q1 = q[(j + 1) % m];
-            if (abs(p[i][0] - q1[0]) + abs(p[i][1] - q1[1]) > 1e-6 || abs(p1[0] - q[j][0]) + abs(p1[1] - q[j][1]) > 1e-6)
-                continue;
-            var piece = q;
-            for (var k = 0; k < n && size(piece) > 2; k += 1)
-            {
-                if (k == i)
-                    continue;
-                const g = p[k];
-                const h = p[(k + 1) % n];
-                piece = bpClip(piece, g[0], g[1], h[1] - g[1], g[0] - h[0]);
-            }
-            piece = bpTidy(piece);
-            if (size(piece) < 3)
-                return [];
-            // Walk around `a`, putting the corners of the piece where the shared side was.
-            const sx = p1[0] - p[i][0];
-            const sy = p1[1] - p[i][1];
-            const len = sqrt(sx * sx + sy * sy);
-            var extra = [];
-            var start = 0;
-            for (var k = 0; k < size(piece); k += 1)
-            {
-                const v = piece[k];
-                const w = piece[(k + 1) % size(piece)];
-                const dv = ((v[0] - p[i][0]) * sy - (v[1] - p[i][1]) * sx) / len;
-                const dw = ((w[0] - p[i][0]) * sy - (w[1] - p[i][1]) * sx) / len;
-                if (dv <= 1e-5 && dw > 1e-5)
-                    start = k + 1;
-            }
-            for (var k = 0; k < size(piece); k += 1)
-            {
-                const v = piece[(start + k) % size(piece)];
-                if (((v[0] - p[i][0]) * sy - (v[1] - p[i][1]) * sx) / len > 1e-5)
-                    extra = append(extra, v);
-            }
-            var poly = [];
-            for (var k = 0; k < n; k += 1)
-            {
-                poly = append(poly, p[k]);
-                if (k == i)
-                    for (var v in extra)
-                        poly = append(poly, v);
-            }
-            poly = bpTidy(poly);
-            const c = bpCentroid(poly);
-            var out = a;
-            out.poly = poly;
-            out.x = a.onX ? a.x : c[0];
-            out.y = a.onY ? a.y : c[1];
-            return [out];
-        }
-    return [];
-}
-
 // Where the spokes meet: the picked point, else the largest hole near the middle, else the middle.
 function bpCenter(plate is map, o is map) returns array
 {
@@ -3369,6 +4760,14 @@ function bpPockets(face is map, options is map) returns map
     // go up while still nothing fits.
     o.size = max(o.size, bpLeastSize(o));
     var made = bpPocketsAt(face, o);
+    // Where no triangle of this size fits, smaller ones may.
+    for (var f in (o.pattern == "TRIANGLE" ? [0.7, 0.5, 0.35] : []))
+        if (made.error == "" && size(made.pockets) == 0)
+        {
+            var small = o;
+            small.size = max(f * o.size, bpLeastSize(o));
+            made = bpPocketsAt(face, small);
+        }
     const most = max(face.bounds[2] - face.bounds[0], face.bounds[3] - face.bounds[1]);
     for (var i = 0; i < 12 && made.error == "" && size(made.pockets) == 0 && o.size < most; i += 1)
     {

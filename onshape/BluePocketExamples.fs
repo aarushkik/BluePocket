@@ -117,7 +117,7 @@ function bpSpecial(context is Context, id is Id, n is number, cut is boolean)
     if (n == 6)
         faces = qUnion([top, qCapEntity(id + "plate", CapType.START, EntityType.FACE)]);
     bluePocket(context, id + "pocket", { "faces" : faces, "pattern" : patterns[n], "size" : 32 * mm,
-                "strutSize" : n == 5 ? StrutSize.CUSTOM : StrutSize.STANDARD, "rib" : 4 * mm, "margin" : 6 * mm, "ring" : 3 * mm, "radius" : 0 * mm,
+                "strutSize" : n == 5 ? StrutSize.CUSTOM : StrutSize.STANDARD, "rib" : 4 * mm, "margin" : 6 * mm, "ownRing" : true, "ring" : 3 * mm, "radius" : 0 * mm,
                 "depthType" : n == 6 ? PocketDepth.BLIND : (n == 8 ? PocketDepth.ALL : PocketDepth.THROUGH), "depth" : 2 * mm,
                 "fitted" : true, "strutsPerHole" : 4, "connect" : false, "connectMax" : 0 * mm, "drawn" : n < 2 ? qCreatedBy(id + "extra", EntityType.EDGE) : qNothing(),
                 "ownWidth" : n < 2, "strut" : 8 * mm, "keep" : n == 2 ? qSketchRegion(id + "extra") : qNothing(), "layouts" : 4, "seed" : 7, "relax" : 1,

@@ -102,7 +102,7 @@ export function makePlate(n) {
   for (let i = int(-2, 3); i > 0; i--) { const l = u(3, 30), q = u(1.1, 4), x = u(0, w), y = u(0, h), a = pick([0, TAU / 4, u(0, TAU)]); if (R() < 0.7) tryLoop(x, y, l / 2 + q, slot(x, y, l, q, a)); else { const s = u(3, 25); tryLoop(x, y, s * 0.71, rounded([[x - s / 2, y - s / 2], [x + s / 2, y - s / 2], [x + s / 2, y + s / 2], [x - s / 2, y + s / 2]], u(0.3, s * 0.4))); } }
 
   const small = Math.min(w, h);
-  const preset = R() < 0.4 ? pick([[3, 5, 2, 2], [5, 6, 3, 3], [8, 9, 4, 4]]) : null;
+  const preset = R() < 0.4 ? pick([[3, 5, 3, 2], [5, 6, 5, 3], [8, 9, 8, 4]]) : null;
   const o = { pattern, size: u(10, Math.max(20, Math.min(75, 0.8 * small))), rib: preset ? preset[0] : u(1, Math.min(11, 0.12 * small)), margin: preset ? preset[1] : u(1, Math.min(14, 0.12 * small)), ring: preset ? preset[2] : u(0.8, 8), radius: preset ? preset[3] : R() < 0.06 ? 0 : u(0.3, Math.min(6, 0.08 * small)),
     bigHole: pick([15, 40, 40, 100]), minArea: pick([5, 30, 60, 60, 200]), strutsPerHole: int(2, 6), symmetry: pick(['AUTO', 'AUTO', 'AUTO', 'NONE', 'X', 'Y']),
     connect: strutKind === 1 || strutKind === 4, connectMax: R() < 0.5 ? 0 : u(20, 200), seed: int(1, 9999), relax: int(0, 3), layouts: R() < 0.8 ? 1 : int(2, 4), jitter: R() < 0.3 ? 0 : 0.35, spokes: R() < 0.5 ? 0 : int(3, 16) };

@@ -40,7 +40,7 @@ if (!isMainThread) {
   });
 } else {
   const args = process.argv.slice(2), nums = args.filter(a => /^\d+$/.test(a)).map(Number), total = nums[0] ?? 10000, first = nums[1] ?? 0;
-  const jobs = Math.min(os.availableParallelism(), 15), chunk = Math.max(20, Math.min(2000, Math.ceil(total / jobs / 8)));
+  const jobs = +process.env.BP_JOBS || Math.min(os.availableParallelism(), 15), chunk = Math.max(20, Math.min(2000, Math.ceil(total / jobs / 8)));
   let next = first, done = 0; const rows = {}, problems = [], shapes = {}, holeStruts = {}, t0 = Date.now();
   await Promise.all(Array.from({ length: jobs }, () => new Promise((res, rej) => {
     const at = new Int32Array(new SharedArrayBuffer(4));
