@@ -3603,7 +3603,7 @@ function bpTriangleCells(plate is map, o is map, layout is number) returns array
             }
         // Slide corners the same way.
         var fans = [];
-        for (var p in nodes)
+        for (var i = 0; i < size(nodes); i += 1)
             fans = append(fans, []);
         for (var i = 0; i < size(tris); i += 1)
             for (var k in [0, 1, 2])
@@ -4251,6 +4251,7 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 cut = append(cut, q);
     // Look in every cell that is mostly solid.
     var starts = [];
+    var seen = {};
     for (var item in cells)
     {
         const mid = [item.cell.x, item.cell.y];
@@ -4270,7 +4271,8 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
         }
         // The two most open points of the cell are enough to climb from.
         var top = [undefined, undefined];
-        var room = [-0.5 * o.rib, -0.5 * o.rib];
+        const low = (o.pattern == "TRIANGLE" ? -0.5 : -0.25) * o.rib;
+        var room = [low, low];
         const reach = o.size + o.rib;
         const walls = bpNearby(plate.field.walls, mid, reach, 0);
         const near = bpNearby(cut, mid, reach, o.rib);
@@ -4284,7 +4286,14 @@ function bpFill(items is array, cells is array, plate is map, o is map, full is 
                 y = abs(y - plate.my) < 0.3 * least ? plate.my : plate.my + abs(y - plate.my);
             // (The walls and pockets near the cell are only those near its mirror image if it is one.)
             const same = abs(x - q[0]) + abs(y - q[1]) < 0.7 * least;
-            const r = same ? bpFreeRoom(plate, walls, near, o, x, y, even, room[1]) : -1e9;
+            if (!same)
+                continue;
+            // Cells share their corners: look only once.
+            const key = floor(20 * x + 0.5) * 1000000 + floor(20 * y + 0.5);
+            if (seen[key] != undefined && seen[key] <= room[1])
+                continue;
+            const r = bpFreeRoom(plate, walls, near, o, x, y, even, room[1]);
+            seen[key] = r;
             if (r <= room[1] || bpGap2(starts, x, y) < 0.01 * o.size * o.size || bpTurns(plate.solid, x, y) != 1)
                 continue;
             if (r > room[0])
@@ -4536,7 +4545,7 @@ function bpClimb(plate is map, cut is array, o is map, x0 is number, y0 is numbe
         if (bx == x && by == y)
         {
             step = step / 2;
-            if (r + 6 * step < least)
+            if (r + 1 * step < least)
                 break; // it will never get there
         }
         else
@@ -4580,7 +4589,11 @@ function bpFreeRoom(plate is map, walls is array, cut is array, o is map, x is n
             continue;
         var d = 1e9;
         for (var c in p.curves)
+        {
             d = min(d, bpDist(c, x, y));
+            if (d - o.rib <= enough)
+                return d - o.rib;
+        }
         if (x > p.bounds[0] && x < p.bounds[2] && y > p.bounds[1] && y < p.bounds[3] && bpWithin(p.curves, x, y))
             d = -d;
         r = min(r, d - o.rib);
