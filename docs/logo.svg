@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 372 66" role="img" aria-label="BluePocket">
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<g id="word" stroke="#2f6fe0" stroke-width="12">
+<path d="M10 11V54M10 11H21a10 10 0 0 1 0 20.500H10M21 31.500H24a11.250 11.250 0 0 1 0 22.500H10"/>
+<path d="M50 11V54"/>
+<path d="M66 28V41a13 13 0 0 0 26 0V28M92 28V54"/>
+<path d="M130 50.500a13.200 13.500 0 1 1 3.500-8"/><path d="M110 43.500H133" stroke-width="7.500"/>
+<path d="M152 54V11H166a12.500 12.500 0 0 1 0 25H152"/>
+<circle cx="205" cy="41" r="13.200"/>
+<path d="M255 32a13 13.200 0 1 0 0 18"/>
+<path d="M272 11V54M292 28L273 42M279 38.500L293 54"/>
+<path d="M329 50.500a13.200 13.500 0 1 1 3.500-8"/><path d="M309 43.500H332" stroke-width="7.500"/>
+<path d="M355 14V44a10 10 0 0 0 9 10M348 28H364"/>
+</g>
+<g stroke="#fff" stroke-opacity=".6" stroke-width="2.600">
+<path d="M7.500 18V11.500M47.500 20V11.500M63.500 36V28.500M107 34a12 12 0 0 1 5-6M149.500 20V11.500M193.500 35a13 13 0 0 1 5-5.500M233 35a13 13 0 0 1 5-5.500M269.500 20V11.500M306 34a12 12 0 0 1 5-6M352.500 21V14.500"/>
+</g>
+</g>
+</svg>

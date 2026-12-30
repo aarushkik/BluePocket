@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BluePocket strength check</title>
+<meta name="description" content="Drop in a flat plate and see where it gives way first, and at what push.">
+<link rel="icon" href="rhino.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="https://github.com/aarushkik/BluePocket"><img src="logo.svg" alt="BluePocket" height="34"><img src="rhino.svg" alt="" height="30"></a>
+  <button id="open" class="main">Open a DXF</button><input id="file" type="file" accept=".dxf" hidden>
+</header>
+<main>
+  <section class="view">
+    <p id="answer" role="status">Pushing on the plate…</p>
+    <p id="more"></p>
+    <div id="stage">
+      <canvas id="gl"></canvas>
+      <svg id="over"></svg>
+      <div id="drop">Drop your DXF here</div>
+    </div>
+    <div class="foot">
+      <div class="scale"><span>Relaxed</span><i></i><span>Gives way first</span></div>
+      <button id="again">Push again</button>
+    </div>
+  </section>
+  <form id="form" name="form" onsubmit="return false">
+    <fieldset id="plates"><legend>Plate</legend>
+      <div class="pick" id="demos"></div>
+      <p id="size"></p>
+      <label id="unitrow">Drawing is in <select id="unit"><option value="1">millimeters</option><option value="25.4">inches</option></select></label>
+      <label>Material <select id="material"></select></label>
+      <label>Thickness <span><input id="thick" type="number" min="0.5" max="25" step="0.1" value="3"> mm</span></label>
+    </fieldset>
+    <fieldset><legend>Push on</legend>
+      <div class="pick"><label><input type="radio" name="every" value="all" checked><span>Every hole in turn</span></label><label><input type="radio" name="every" value="one"><span>One hole</span></label></div>
+      <p class="hint" id="pushhint"></p>
+    </fieldset>
+    <fieldset><legend>Push direction</legend>
+      <div class="pick"><label><input type="radio" name="side" value="along" checked><span>Along the plate</span></label><label><input type="radio" name="side" value="across"><span>From the side</span></label></div>
+    </fieldset>
+    <fieldset><legend>Clicking a hole</legend>
+      <div class="pick"><label><input type="radio" name="tool" value="bolt" checked><span>Bolts it down</span></label><label><input type="radio" name="tool" value="push"><span>Pushes on it</span></label></div>
+      <p class="hint">Dark holes are bolted down. Click one again to free it.</p>
+    </fieldset>
+    <details><summary>From Onshape to here</summary><p>Right-click the flat face of your plate, choose <b>Export as DXF/DWG</b>, pick DXF, then drop the file on this page. It stays on your computer.</p></details>
+    <details><summary>How far to trust it</summary><p>It's an estimate for flat plates of one thickness, with one steady push at a time, and it shows when the plate first bends for good. The number can be off by a fifth. It doesn't cover hits, worn parts, bolts tearing out or thin struts buckling. Plan for at least twice the push you expect.</p></details>
+  </form>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
