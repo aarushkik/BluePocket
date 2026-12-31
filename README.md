@@ -13,7 +13,15 @@ Holes, slots and edges are kept clear automatically.
 
 Add it after the holes and slots, so it can see them.
 
-### Install it
+### Get it from Onshape
+
+1. In a Part Studio, click **Add custom features** in the toolbar (a plus in a dashed square).
+2. Search for **BluePocket**, or paste this link: `https://cad.onshape.com/documents/f75acc29c75fc9644e59e87b`
+3. Open the BluePocket result and click the **BluePocket** feature. It's now in your toolbar.
+
+You can also [open the document](https://cad.onshape.com/documents/f75acc29c75fc9644e59e87b) to click through an example of every pattern. You need to be signed in to Onshape.
+
+### Or install it from this repo
 
 1. In your Onshape document, click the plus at the bottom left and choose **Create Feature Studio**.
 2. Paste in everything from [BluePocket.fs](BluePocket.fs) and click **Commit**.
