@@ -13,3 +13,4 @@ jobs:
       - run: node test/run.mjs 20000
       - run: node test/mutate.mjs
       - run: node test/strength.mjs
+      - run: node test/onshape.mjs

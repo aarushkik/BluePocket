@@ -4,19 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BluePocket strength check</title>
-<meta name="description" content="Drop in a flat plate and see where it gives way first, and at what push.">
+<meta name="description" content="See where a flat plate gives way first, and at what push. Works inside Onshape or with a DXF.">
 <link rel="icon" href="rhino.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <a class="logo" href="https://github.com/aarushkik/BluePocket"><img src="logo.svg" alt="BluePocket" height="34"><img src="rhino.svg" alt="" height="30"></a>
-  <button id="open" class="main">Open a DXF</button><input id="file" type="file" accept=".dxf" hidden>
+  <a class="logo" href="https://github.com/aarushkik/BluePocket" target="_blank" rel="noopener"><img src="logo.svg" alt="BluePocket" height="34"><img src="rhino.svg" alt="" height="30"></a>
+  <button id="open" class="main web">Open a DXF</button><input id="file" type="file" accept=".dxf" hidden>
+  <button id="reread" class="main cad" hidden>Read again</button>
 </header>
-<main>
+<section id="gate" hidden>
+  <img src="rhino.svg" alt="" width="150">
+  <h1 id="gatehead"></h1>
+  <p id="gatetext"></p>
+  <button id="signin" class="main">Sign in with Onshape</button>
+  <p class="links"><a href="guide.html" target="_blank" rel="noopener">Guide</a> <a href="privacy.html" target="_blank" rel="noopener">Privacy</a> <a href="terms.html" target="_blank" rel="noopener">Terms</a> <a href="support.html" target="_blank" rel="noopener">Help</a></p>
+</section>
+<main id="main">
   <section class="view">
     <p id="answer" role="status">Pushing on the plate…</p>
+    <p id="verdict" hidden></p>
     <p id="more"></p>
+    <p id="versus" hidden></p>
     <div id="stage">
       <canvas id="gl"></canvas>
       <svg id="over"></svg>
@@ -24,16 +34,27 @@
     </div>
     <div class="foot">
       <div class="scale"><span>Relaxed</span><i></i><span>Gives way first</span></div>
-      <button id="again">Push again</button>
+      <div class="tools"><button id="again">Push again</button><button id="keep" disabled>Keep to compare</button><button id="save" disabled>Save picture</button></div>
     </div>
   </section>
-  <form id="form" name="form" onsubmit="return false">
+  <form id="form" name="form">
     <fieldset id="plates"><legend>Plate</legend>
-      <div class="pick" id="demos"></div>
+      <div class="pick web" id="demos"></div>
+      <select id="plate" class="cad wide" aria-label="Plate" hidden></select>
+      <p class="hint cad" hidden>Or click a flat face in Onshape.</p>
       <p id="size"></p>
-      <label id="unitrow">Drawing is in <select id="unit"><option value="1">millimeters</option><option value="25.4">inches</option></select></label>
+      <label id="unitrow" class="web">Drawing is in <select id="unit"><option value="1">millimeters</option><option value="25.4">inches</option></select></label>
       <label>Material <select id="material"></select></label>
-      <label>Thickness <span><input id="thick" type="number" min="0.5" max="25" step="0.1" value="3"> mm</span></label>
+      <div id="own" hidden>
+        <label>Stiffness <span><input id="ownE" type="number" min="0.1" step="any" value="70"> GPa</span></label>
+        <label>Strength <span><input id="ownS" type="number" min="1" step="any" value="250"> MPa</span></label>
+        <label>Density <span><input id="ownD" type="number" min="0.1" step="any" value="2.7"> g/cm³</span></label>
+      </div>
+      <label>Thickness <span><input id="thick" type="text" inputmode="text" autocomplete="off" value="3" aria-label="Thickness"> <select id="thickunit" aria-label="Thickness unit"><option value="mm">mm</option><option value="in">in</option></select></span></label>
+      <p class="note" id="note" hidden></p>
+    </fieldset>
+    <fieldset><legend>Push you expect</legend>
+      <label>Has to hold <span><input id="need" type="number" min="0" step="any" placeholder="none" aria-label="Push you expect"> <select id="needunit" aria-label="Unit of the push"><option value="1">N</option><option value="9.81">kg</option><option value="4.448">lb</option></select></span></label>
     </fieldset>
     <fieldset><legend>Push on</legend>
       <div class="pick"><label><input type="radio" name="every" value="all" checked><span>Every hole in turn</span></label><label><input type="radio" name="every" value="one"><span>One hole</span></label></div>
@@ -46,8 +67,9 @@
       <div class="pick"><label><input type="radio" name="tool" value="bolt" checked><span>Bolts it down</span></label><label><input type="radio" name="tool" value="push"><span>Pushes on it</span></label></div>
       <p class="hint">Dark holes are bolted down. Click one again to free it.</p>
     </fieldset>
-    <details><summary>From Onshape to here</summary><p>Right-click the flat face of your plate, choose <b>Export as DXF/DWG</b>, pick DXF, then drop the file on this page. It stays on your computer.</p></details>
+    <details class="web"><summary>From Onshape to here</summary><p>Right-click the flat face of your plate, choose <b>Export as DXF/DWG</b>, pick DXF, then drop the file on this page. It stays on your computer.</p></details>
     <details><summary>How far to trust it</summary><p>It's an estimate for flat plates of one thickness, with one steady push at a time, and it shows when the plate first bends for good. The number can be off by a fifth. It doesn't cover hits, worn parts, bolts tearing out or thin struts buckling. Plan for at least twice the push you expect.</p></details>
+    <p class="links"><a href="guide.html" target="_blank" rel="noopener">Guide</a> <a href="privacy.html" target="_blank" rel="noopener">Privacy</a> <a href="terms.html" target="_blank" rel="noopener">Terms</a> <a href="support.html" target="_blank" rel="noopener">Help</a> <button type="button" id="signout" class="cad" hidden>Sign out</button></p>
   </form>
 </main>
 <script type="module" src="app.js"></script>

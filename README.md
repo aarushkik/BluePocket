@@ -57,18 +57,26 @@ Good to know:
 
 ## Strength check
 
-**[Open the strength page](https://bluepocket-strength.vercel.app)** to see where a plate gives way first, and at about what push. It runs in your browser, so your plate never leaves your computer.
+See where a plate gives way first, and at about what push.
+
+**On the web:** [open the strength page](https://bluepocket-strength.vercel.app). It runs in your browser, so your plate never leaves your computer.
 
 1. In Onshape, right-click the flat face of your plate and choose **Export as DXF/DWG**.
 2. Drop the DXF on the page.
 3. Click the holes that are bolted down. The page pushes on every other hole in every direction and marks the three weakest spots.
 4. Drag the rhino to push on one hole from one side.
 
+Type the push you expect to see if the plate is strong enough and how thick it should be. **Keep to compare** shows how much stronger or lighter your next version is, and **Save picture** makes an image for your notebook.
+
+**Inside Onshape:** the same page also works as a panel next to your Part Studio. Click a flat face and it reads the outline, thickness and material by itself. It isn't in the Onshape App Store yet. [Guide](https://bluepocket-strength.vercel.app/guide.html), [what the store entry says](onshape/store/README.md).
+
 The page is in the [docs](docs) folder. To run it on your own computer, use this and go to http://localhost:8000:
 
 ```bash
 python3 -m http.server 8000 --directory docs
 ```
+
+The panel also needs the small server in [api](api) and [server](server), which signs people in with Onshape and reads the face. It only reads and it stores nothing.
 
 It's an estimate for flat plates of one thickness with one steady push, and it can be off by a fifth. It doesn't cover hits, bolts tearing out or thin struts buckling, so plan for at least twice the push you expect.
 
@@ -96,8 +104,13 @@ node test/mutate.mjs
 node test/strength.mjs
 ```
 
+```bash
+node test/onshape.mjs
+```
+
 The first command checks 100,000 random plates. The second breaks BluePocket on purpose in nine ways and makes sure the checker notices each one.
 The third compares the strength page with textbook answers for bars, a round plate and a hole in a pulled strip.
+The fourth checks the Onshape panel: signing in, reading a plate, and the advice it gives.
 
 ## License
 

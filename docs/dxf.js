@@ -80,7 +80,7 @@ export const area = l => l.reduce((s, p, i) => { const q = l[(i + 1) % l.length]
 export const inLoop = (l, x, y) => l.reduce((odd, p, i) => { const q = l[(i + 1) % l.length]; return (p[1] > y) !== (q[1] > y) && x < p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]) ? !odd : odd; }, false);
 
 // The largest outline and everything cut out of it. The outline comes first.
-function onePlate(loops) {
+export function onePlate(loops) {
   const sorted = loops.slice().sort((a, b) => Math.abs(area(b)) - Math.abs(area(a))), rim = sorted[0];
   return [rim, ...sorted.slice(1).filter(l => inLoop(rim, ...l[0]))];
 }

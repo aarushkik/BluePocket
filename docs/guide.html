@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guide | BluePocket</title>
+<meta name="description" content="How to check the strength of a plate inside Onshape, step by step.">
+<link rel="icon" href="rhino.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="./"><img src="logo.svg" alt="BluePocket" height="34"><img src="rhino.svg" alt="" height="30"></a>
+</header>
+<main class="text">
+<h1>Check a plate inside Onshape</h1>
+<p>BluePocket shows where a flat plate gives way first, and at about what push. You need an Onshape account and a Part Studio with a flat plate that has at least two round holes.</p>
+<h2>Set it up once</h2>
+<ol>
+<li>Open the <a href="https://cad.onshape.com/appstore">Onshape App Store</a>, search for <b>BluePocket</b>, click <b>Subscribe</b>, then <b>Get for free</b>.</li>
+<li>Open a Part Studio. If it was already open, reload the page.</li>
+<li>Click the rhino in the bar on the right side. The BluePocket panel opens.</li>
+<li>Click <b>Sign in with Onshape</b>, then <b>Authorize application</b>. BluePocket may now read your documents. It can't change them.</li>
+</ol>
+<h2>Test a plate</h2>
+<ol>
+<li>BluePocket opens the largest plate in the Part Studio. To test another one, click its flat face in Onshape or pick it under <b>Plate</b>.</li>
+<li>Thickness and material come from Onshape. If the part has no material, choose one.</li>
+<li>Click each hole that is bolted down on the real part. Bolted holes are dark. Click again to free one.</li>
+<li>Read the answer at the top. Spot <b>1</b> gives way first, then look at <b>2</b> and <b>3</b>. Red carries the most, blue hardly anything.</li>
+</ol>
+<div class="panels">
+<figure><img src="guide-plate.png" alt="The panel with a pocketed plate. Spot 1 is marked next to a top corner hole." width="380" height="560" loading="lazy"><figcaption>The rhino shows where the push is and which way it goes.</figcaption></figure>
+<figure><img src="guide-form.png" alt="The settings for plate, material, thickness, push and bolts." width="380" height="560" loading="lazy"><figcaption>All settings. Every change gives a new answer right away.</figcaption></figure>
+</div>
+<h2>Push the way your robot does</h2>
+<ul>
+<li><b>Every hole in turn</b> tries each free hole in every direction and shows the worst case. Use it when you don't know where a hit will come from.</li>
+<li><b>One hole</b> pushes only where you want. Drag the rhino around the hole to turn the push, or onto another hole.</li>
+<li><b>From the side</b> bends the plate instead of pushing along it. Plates are much weaker that way.</li>
+</ul>
+<h2>Is it strong enough?</h2>
+<p>Type the push you expect under <b>Has to hold</b>, in N, kg or lb. BluePocket tells you how many times that push the plate holds, and how thick it should be to hold twice as much. Aim for 2 or more.</p>
+<h2>Compare two designs</h2>
+<ol>
+<li>Click <b>Keep to compare</b>.</li>
+<li>Change the pockets in Onshape, or pick another plate, then click <b>Read again</b>.</li>
+<li>The line under the answer says how much stronger and lighter the new one is. Your bolts stay where they were as long as the holes do.</li>
+</ol>
+<p><b>Save picture</b> saves the plate with its numbers, ready for a notebook.</p>
+<h2>How far to trust it</h2>
+<p>It's an estimate for flat plates of one thickness with one steady push. It shows when the plate first bends for good, and the number can be off by a fifth. It doesn't cover hits, worn parts, bolts tearing out or thin struts buckling. Plan for at least twice the push you expect.</p>
+<h2>Without the app</h2>
+<p>In Onshape, right-click the flat face, choose <b>Export as DXF/DWG</b>, and drop the DXF on the <a href="./">BluePocket website</a>. It works the same, but you set the thickness and material yourself.</p>
+<h2>Stop using it</h2>
+<p>Click <b>Sign out</b> at the bottom of the panel. To remove BluePocket, unsubscribe in the App Store. Under <b>My account</b>, <b>Applications</b> you can also take back its permission.</p>
+<p class="links"><a href="guide.html">Guide</a> <a href="privacy.html">Privacy</a> <a href="terms.html">Terms</a> <a href="support.html">Help</a> <a href="https://github.com/aarushkik/BluePocket">GitHub</a></p>
+</main>
+</body>
+</html>

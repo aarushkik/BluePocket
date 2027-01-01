@@ -1,22 +1,21 @@
 import { readDXF, round } from './dxf.js';
+import { MATERIALS, GROUPS, lengthOf } from './materials.js';
+import { advise, versus } from './advice.js';
 
-// Stiffness (MPa), sideways squeeze, the stress where it bends for good or cracks (MPa), and weight (g per cubic cm).
-const MATERIALS = {
-  'Aluminum 6061-T6': [68900, 0.33, 276, 2.70], 'Aluminum 5052-H32': [70300, 0.33, 193, 2.68], 'Aluminum 7075-T6': [71700, 0.33, 503, 2.81],
-  'Steel, mild': [200000, 0.29, 250, 7.85], 'Polycarbonate': [2350, 0.37, 62, 1.20], 'Delrin (acetal)': [3100, 0.35, 65, 1.41], 'PLA, printed flat': [3000, 0.35, 45, 1.24],
-};
 const $ = id => document.getElementById(id), NS = 'http://www.w3.org/2000/svg', still = matchMedia('(prefers-reduced-motion: reduce)');
 const el = (tag, attrs = {}, kids = []) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.append(...kids); return e; };
 const worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' });
-let plate = null, held = [], push = { hole: 0, angle: -Math.PI / 2 }, result = null, count = 0, ask = 0, text = null, name = '', bend = 0;
+let plate = null, held = [], push = { hole: 0, angle: -Math.PI / 2 }, result = null, count = 0, ask = 0, text = null, name = '', bend = 0, kept = null;
 const every = () => document.forms.form.every.value === 'all', side = () => document.forms.form.side.value === 'across';
 
 // ---- Plates
-for (const m in MATERIALS) $('material').append(new Option(m));
-const demos = await (await fetch('demo.json')).json();
+for (const g in GROUPS) { const o = document.createElement('optgroup'); o.label = g; o.append(...GROUPS[g].map(m => new Option(m))); $('material').append(o); }
+$('material').append(new Option('Your own numbers', 'own'));
+const inside = new URLSearchParams(location.search).has('documentId'), demos = inside ? {} : await (await fetch('demo.json')).json();
 for (const d in demos) { const l = document.createElement('label'), i = document.createElement('input'), s = document.createElement('span'); i.type = 'radio'; i.name = 'demo'; i.value = d; s.textContent = d; l.append(i, s); $('demos').append(l); i.onchange = () => { text = null; load(demos[d], d); }; }
 
 function load(loops, title) {
+  const old = plate && plate.holes.length > 1 ? { box: plate.box, held: held.map(i => plate.holes.find(c => c.i === i)), push: plate.holes.find(c => c.i === push.hole), angle: push.angle } : null;
   const x = loops[0].map(p => p[0]), y = loops[0].map(p => p[1]), box = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)], w = box[2] - box[0], h = box[3] - box[1];
   let holes = loops.map((l, i) => { const c = i && round(l); return c ? { ...c, i } : null; }).filter(Boolean);
   // Many large circles of one size are pockets, not holes for bolts.
@@ -28,7 +27,10 @@ function load(loops, title) {
   // Start with the two bottom corners bolted down.
   const to = (px, py) => holes.slice().sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py))[0];
   held = [...new Set([to(box[0], box[1]).i, to(box[2], box[1]).i])]; if (held.length === holes.length) held.pop();
-  const free = holes.filter(c => !held.includes(c.i)), far = free.sort((a, b) => b.y - a.y || a.x - b.x)[0]; push = { hole: far.i, angle: -Math.PI / 2 };
+  // A new version of the same plate keeps its bolts and its push, so the two can be compared.
+  const same2 = c => c && holes.find(d => Math.hypot(d.x - box[0] - c.x + old.box[0], d.y - box[1] - c.y + old.box[1]) < 0.3 && Math.abs(d.r - c.r) < 0.3), stay = old && Math.abs(w - old.box[2] + old.box[0]) < 0.3 && Math.abs(h - old.box[3] + old.box[1]) < 0.3 && old.held.length && old.held.every(same2) && same2(old.push);
+  if (stay) held = old.held.map(c => same2(c).i);
+  const free = holes.filter(c => !held.includes(c.i)), far = free.sort((a, b) => b.y - a.y || a.x - b.x)[0]; push = stay ? { hole: stay.i, angle: old.angle } : { hole: far.i, angle: -Math.PI / 2 };
   $('size').textContent = `${title}, ${w.toFixed(0)} by ${h.toFixed(0)} mm`; $('unitrow').hidden = !text;
   worker.postMessage({ plate: { id: plate.id, loops } }); draw(); solve();
 }
@@ -49,13 +51,14 @@ addEventListener('dragenter', e => { e.preventDefault(); deep++; $('stage').clas
 addEventListener('drop', e => { e.preventDefault(); deep = 0; $('stage').classList.remove('over'); take(e.dataTransfer.files[0]); });
 
 // ---- Working it out
-const mat = () => MATERIALS[$('material').value], thick = () => Math.min(25, Math.max(0.5, +$('thick').value || 3));
+const own = id => Math.max(0.001, parseFloat($(id).value) || 0), mat = () => $('material').value === 'own' ? [1000 * own('ownE'), 0.35, own('ownS'), own('ownD')] : MATERIALS[$('material').value];
+const thick = () => Math.min(25, Math.max(0.5, lengthOf($('thick').value, $('thickunit').value) ?? 3)), need = () => (parseFloat($('need').value) || 0) * +$('needunit').value;
 let busy = false, waiting = false;
 function solve() {
   if (!plate || plate.holes.length < 2) return;
-  hint(); if (busy) { waiting = true; return; }
+  hint(); if (!result) say('Pushing on the plate…', ''); if (busy) { waiting = true; return; }
   if (!held.length) { result = null; draw(); say('Bolt down at least one hole, so the plate has something to push against.', ''); return; }
-  busy = true; $('stage').classList.add('busy'); if (!result) say('Pushing on the plate…', '');
+  busy = true; $('stage').classList.add('busy');
   worker.postMessage({ id: ++ask, setup: { held: [...held].sort((a, b) => a - b), push, every: every(), side: side(), nu: mat()[1], t: thick(), holes: plate.holes.map(c => c.i) } });
 }
 worker.onmessage = ({ data }) => {
@@ -65,7 +68,7 @@ worker.onmessage = ({ data }) => {
   result = data.r; result.for = plate.id; if (every()) push = { hole: result.worst.hole, angle: result.worst.angle };
   upload(); tell(); draw(); charge();
 };
-const say = (a, b) => { $('answer').textContent = a; $('more').textContent = b; };
+const say = (a, b) => { $('answer').textContent = a; $('more').textContent = b; $('verdict').hidden = $('versus').hidden = true; $('keep').disabled = $('save').disabled = true; };
 const nice = v => { const d = 10 ** Math.max(0, Math.floor(Math.log10(v)) - 1); return (Math.round(v / d) * d).toLocaleString('en-US'); };
 function tell() {
   const [E, , limit, heavy] = mat(), t = thick(), force = limit / result.top, grams = a => a * t * heavy / 1000, far = result.moves * force / E;
@@ -74,7 +77,11 @@ function tell() {
   if (far > t && side()) parts[0] = `Like ${nice(force / 9.81)} kg (${nice(force / 4.448)} lb) on one bolt. It bends a lot first, about ${far.toFixed(0)} mm, so this is a rough number.`;
   if (result.solid) parts.push(`${nice(grams(result.area))} g. Without pockets it would hold ${nice(limit / result.solid.top)} N and weigh ${nice(grams(result.solid.area))} g.`); else parts.push(`${nice(grams(result.area))} g.`);
   $('more').textContent = parts.join(' ');
+  const v = advise({ force, need: need(), t, side: side() }); $('verdict').hidden = !v; if (v) { $('verdict').dataset.level = v.level; $('verdict').textContent = v.text; }
+  now = { name, force, grams: grams(result.area), way: side() + ' ' + every() }; $('versus').hidden = !kept; if (kept) $('versus').textContent = `${versus(kept, now)} (${nice(kept.force)} N, ${nice(kept.grams)} g).`; $('keep').disabled = $('save').disabled = false;
 }
+let now = null;
+$('keep').onclick = () => { if (!now) return; kept = now; $('keep').textContent = 'Keep this one instead'; tell(); };
 function hint() { $('pushhint').textContent = every() ? 'Tries every free hole and direction, and shows the worst of them all.' : side() ? 'Drag the rhino to another hole.' : 'Drag the rhino around the hole to turn the push, or onto another hole.'; }
 
 // ---- The picture
@@ -143,7 +150,7 @@ function draw() {
 }
 // Puts the rhino behind the hole it pushes on.
 function place() {
-  const g = svg.querySelector('#rhino'), h = plate.holes.find(c => c.i === push.hole); if (!g || !h) return;
+  const g = svg.querySelector('#rhino'), h = plate?.holes.find(c => c.i === push.hole); if (!g || !h) return;
   const flat = !side(), c = Math.cos(push.angle), s = -Math.sin(push.angle), x = X(h.x), y = Y(h.y), r = Math.max(h.r * view.k, 3), run = 10 * bend;
   if (flat) {
     const d = r + 58 - run, tip = r + 4 - run; g.setAttribute('transform', `translate(${x - c * d} ${y - s * d}) ` + (c < -1e-6 ? `scale(-1 1) rotate(${-Math.atan2(s, c) * 180 / Math.PI + 180})` : `rotate(${Math.atan2(s, c) * 180 / Math.PI})`));
@@ -175,6 +182,23 @@ function grab(e) {
   }, up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); solve(); };
   addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
 }
-document.forms.form.addEventListener('change', e => { if (['every', 'side'].includes(e.target.name)) solve(); else if (e.target.name === 'tool') draw(); else if (e.target.id === 'material' || e.target.id === 'thick') solve(); });
+document.forms.form.addEventListener('submit', e => e.preventDefault());
+document.forms.form.addEventListener('change', e => { if (['every', 'side'].includes(e.target.name)) solve(); else if (e.target.name === 'tool') draw(); else if (e.target.id === 'need' || e.target.id === 'needunit') { if (result) tell(); } else if (/^(material|thick|thickunit|own.)$/.test(e.target.id)) { $('own').hidden = $('material').value !== 'own'; const bad = lengthOf($('thick').value, $('thickunit').value) === null; $('thick').setAttribute('aria-invalid', bad); if (bad) say('That thickness is not a number.', 'Type it like 3, 0.125 or 1/8.'); else solve(); } });
 new ResizeObserver(draw).observe($('stage'));
-document.querySelector('[name=demo]').checked = true; load(demos[Object.keys(demos)[0]], Object.keys(demos)[0]);
+
+// ---- A picture to keep or to put in a notebook
+$('save').onclick = async () => {
+  if (!result) return; cancelAnimationFrame(frame); bend = 0; paint();
+  const W = svg.clientWidth, H = svg.clientHeight, k = 2, pad = 28, out = document.createElement('canvas'), g = out.getContext('2d'); out.width = k * (W + 2 * pad); out.height = k * (H + 190);
+  g.scale(k, k); g.fillStyle = '#fff'; g.fillRect(0, 0, out.width, out.height); if (gl) { paint(); g.drawImage($('gl'), pad, 150, W, H); }
+  const copy = svg.cloneNode(true), rules = [...document.styleSheets].flatMap(s => [...s.cssRules]).map(r => r.cssText).join('\n').replaceAll(':root', 'svg'), style = document.createElementNS(NS, 'style'); style.textContent = rules; copy.prepend(style); copy.setAttribute('xmlns', NS); copy.setAttribute('width', W); copy.setAttribute('height', H);
+  const face = 'data:image/svg+xml;base64,' + btoa(await (await fetch('rhino.svg')).text()); copy.querySelectorAll('image').forEach(i => i.setAttribute('href', face));
+  const draw = (src, ...at) => new Promise(done => { const i = new Image(); i.onload = () => { g.drawImage(i, ...at); done(); }; i.onerror = done; i.src = src; });
+  await draw(URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' })), pad, 150, W, H);
+  const font = getComputedStyle(document.body).fontFamily, line = (text, size, weight, color, y) => { g.font = `${weight} ${size}px ${font}`; g.fillStyle = color; while (g.measureText(text).width > W && size > 9) g.font = `${weight} ${--size}px ${font}`; g.fillText(text, pad, y); };
+  line($('answer').textContent, 26, 750, '#1c2f57', 46); line($('more').textContent, 14, 500, '#5a6c93', 72); line(`${$('size').textContent}, ${$('thick').value} ${$('thickunit').value} thick, ${$('material').selectedOptions[0].text}. ${held.length} bolted. Pushed ${side() ? 'from the side' : 'along the plate'}${every() ? ', worst hole and direction' : ''}.`, 14, 500, '#5a6c93', 94);
+  if (!$('verdict').hidden) line($('verdict').textContent, 14, 700, '#1c2f57', 118); if (!$('versus').hidden) line($('versus').textContent, 14, 700, '#1c2f57', 138); line('BluePocket strength check. An estimate, it can be off by a fifth.', 11, 500, '#5a6c93', H + 176);
+  out.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `${name || 'plate'} strength.png`.replace(/[\\/:*?"<>|]/g, ' '); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); });
+};
+if (inside) (await import('./onshape.js')).start({ $, load: (loops, title) => { text = null; load(loops, title); }, say, clear: () => { plate = result = null; n = 0; svg.replaceChildren(); paint(); } });
+else { document.querySelector('[name=demo]').checked = true; load(demos[Object.keys(demos)[0]], Object.keys(demos)[0]); }
